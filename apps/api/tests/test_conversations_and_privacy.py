@@ -416,6 +416,23 @@ async def test_conversations_validation_and_robustness():
         assert acc_handle.status_code == 200
         assert acc_handle.json()["status"] == "accepted"
 
+        # 6. Sender can delete own conversation message; recipient gets 403
+        sent = await user1_client.post(
+            f"/api/v1/conversations/{conv_id}/messages",
+            json={"body": "Temp DM message"},
+        )
+        assert sent.status_code == 200
+        dm_msg_id = sent.json()["id"]
+
+        other_del = await user2_client.delete(f"/api/v1/conversations/{conv_id}/messages/{dm_msg_id}")
+        assert other_del.status_code == 403
+
+        own_del = await user1_client.delete(f"/api/v1/conversations/{conv_id}/messages/{dm_msg_id}")
+        assert own_del.status_code == 204
+
+        msgs = (await user1_client.get(f"/api/v1/conversations/{conv_id}/messages")).json()
+        assert all(m["id"] != dm_msg_id for m in msgs)
+
     finally:
         await user1_client.aclose()
         await user2_client.aclose()

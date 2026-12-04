@@ -101,8 +101,12 @@ export function ActivityTab({
             <p className="text-xs text-muted">Share a message, photo, or poll to get things started.</p>
           </div>
         ) : (
-          events.map((event) => (
-            <ActivityEventCard key={event.event_id} event={event} />
+          events.map((event, idx) => (
+            <ActivityEventCard
+              key={event.event_id}
+              event={event}
+              isLast={idx === events.length - 1}
+            />
           ))
         )}
       </div>

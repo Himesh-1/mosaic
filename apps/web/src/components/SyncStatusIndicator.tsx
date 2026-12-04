@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   Wifi,
   WifiOff,
@@ -51,6 +52,15 @@ export function SyncStatusIndicator({ onOpenDiagnostics }: SyncStatusIndicatorPr
       unsubSync();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsDrawerOpen(false);
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [isDrawerOpen]);
 
   const handleOpenDrawer = async () => {
     const items = await outboxRepo.getAllPending();
@@ -141,32 +151,25 @@ export function SyncStatusIndicator({ onOpenDiagnostics }: SyncStatusIndicatorPr
         {pendingCount > 0 && <ChevronDown size={12} />}
       </button>
 
-      {/* Drawer Dialog */}
-      {isDrawerOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setIsDrawerOpen(false)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: "var(--mosaic-z-modal)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "16px",
-          }}
-        >
+      {/* Drawer Dialog (portaled out of sticky header's backdrop-filter containing block) */}
+      {isDrawerOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="modal-container"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: "100%",
-              maxWidth: "480px",
-              backgroundColor: "var(--mosaic-color-surface-base)",
-              borderRadius: "var(--mosaic-radius-xl)",
-              padding: "20px",
-            }}
+            className="mosaic-modal-backdrop"
+            onClick={() => setIsDrawerOpen(false)}
           >
+            <div
+              className="mosaic-modal-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Local Storage & Sync Outbox"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                maxWidth: "480px",
+                padding: "20px",
+              }}
+            >
             <div
               style={{
                 display: "flex",
@@ -446,8 +449,9 @@ export function SyncStatusIndicator({ onOpenDiagnostics }: SyncStatusIndicatorPr
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 }

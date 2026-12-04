@@ -393,3 +393,68 @@ async def toggle_channel_reaction(
     )
 
     return {"reactions": msg.reactions}
+
+
+@router.delete("/{channel_id}/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_channel_message(
+    space_id: str,
+    channel_id: str,
+    message_id: str,
+    current: Tuple[DeviceSession, User] = Depends(get_current_user_and_session),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a channel message (allowed for message author or Space host)."""
+    _, user = current
+    space = await db.get(Space, space_id)
+    if not space:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Space not found.")
+
+    if space.status in ("completed", "archived", "expired"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Space is completed and read-only.",
+        )
+
+    channel = await db.get(Channel, channel_id)
+    if not channel or channel.space_id != space_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Channel not found.")
+
+    stmt = select(Membership).where(
+        Membership.space_id == space_id,
+        Membership.user_id == user.id,
+        Membership.removed_at.is_(None),
+    )
+    res = await db.execute(stmt)
+    membership = res.scalars().first()
+    if not membership:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Must be a space member.")
+
+    msg = await db.get(ChannelMessage, message_id)
+    if not msg or msg.channel_id != channel_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
+
+    if msg.sender_id != user.id and membership.role != "host":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the sender or Space host can delete this message.",
+        )
+
+    from sqlalchemy import update
+    await db.execute(
+        update(ChannelMessage)
+        .where(ChannelMessage.channel_id == channel_id, ChannelMessage.reply_to_id == message_id)
+        .values(reply_to_id=None)
+    )
+    await db.delete(msg)
+    await db.commit()
+
+    await connection_manager.broadcast_to_space(
+        space_id,
+        {
+            "type": "channel_message_deleted",
+            "space_id": space_id,
+            "channel_id": channel_id,
+            "message_id": message_id,
+        },
+    )
+    return None

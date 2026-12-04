@@ -12,7 +12,8 @@ import {
   CornerUpLeft,
 } from "lucide-react";
 import { useVoiceRecorder, VoiceRecordingResult } from "../../hooks/useVoiceRecorder";
-import { ChatQuotedMessage, QUICK_EMOJIS } from "./types";
+import { EmojiPackPicker } from "./EmojiPackPicker";
+import { ChatQuotedMessage } from "./types";
 
 interface ChatComposerProps {
   value: string;
@@ -49,6 +50,35 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const emojiWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showEmojiPicker) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (emojiWrapRef.current && !emojiWrapRef.current.contains(e.target as Node)) {
+        setShowEmojiPicker(false);
+      }
+    };
+    document.addEventListener("pointerdown", handleOutside);
+    return () => document.removeEventListener("pointerdown", handleOutside);
+  }, [showEmojiPicker]);
+
+  const insertEmojiAtCursor = (emoji: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      onChange(`${value}${emoji}`);
+      return;
+    }
+    const start = el.selectionStart ?? value.length;
+    const end = el.selectionEnd ?? value.length;
+    const next = value.slice(0, start) + emoji + value.slice(end);
+    onChange(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
   const {
     isRecording,
     recordingTime,
@@ -198,33 +228,25 @@ export function ChatComposer({
       ) : (
         <div className="wa-composer-row">
           {/* Emoji Picker Button */}
-          <div className="wa-composer-emoji-wrap">
+          <div className="wa-composer-emoji-wrap" ref={emojiWrapRef}>
             <button
               type="button"
               disabled={disabled}
               onClick={() => setShowEmojiPicker((v) => !v)}
-              className="wa-composer-icon-btn"
+              className={`wa-composer-icon-btn ${showEmojiPicker ? "active" : ""}`}
               aria-label="Insert emoji"
-              title="Emoji"
+              aria-expanded={showEmojiPicker}
+              title="Emoji pack"
             >
               <Smile size={20} />
             </button>
             {showEmojiPicker && (
-              <div className="wa-emoji-picker">
-                {QUICK_EMOJIS.map((emoji) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    onClick={() => {
-                      onChange(`${value}${emoji}`);
-                      setShowEmojiPicker(false);
-                      textareaRef.current?.focus();
-                    }}
-                    className="wa-emoji-picker-btn"
-                  >
-                    {emoji}
-                  </button>
-                ))}
+              <div className="wa-composer-emoji-popover">
+                <EmojiPackPicker
+                  title="Insert emoji"
+                  onSelect={(emoji) => insertEmojiAtCursor(emoji)}
+                  onClose={() => setShowEmojiPicker(false)}
+                />
               </div>
             )}
           </div>

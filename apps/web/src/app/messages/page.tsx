@@ -18,6 +18,7 @@ import {
   Calendar,
   X,
   Sparkles,
+  Star,
 } from "lucide-react";
 import {
   ConversationResponse,
@@ -34,6 +35,10 @@ import { ChatBubble, DateSeparatorPill } from "../../components/chat/ChatBubble"
 import { ChatComposer } from "../../components/chat/ChatComposer";
 import { ChatSearchBar } from "../../components/chat/ChatSearchBar";
 import { ScrollToBottomButton } from "../../components/chat/ScrollToBottomButton";
+import { ChatSelectionBar, PinnedMessageBar } from "../../components/chat/ChatOverlays";
+import { ForwardMessageModal } from "../../components/chat/ForwardMessageModal";
+import { MessageInfoModal } from "../../components/chat/MessageInfoModal";
+import { useChatMessageActions } from "../../components/chat/useChatMessageActions";
 import {
   ChatMessageItem,
   ChatQuotedMessage,
@@ -46,7 +51,7 @@ function MessagesPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user: currentUser } = useAuth();
-  const { toast } = useToast();
+  const { showToast, toast } = useToast();
 
   const queryConvId = searchParams.get("conversation");
   const queryUser = searchParams.get("user");
@@ -240,6 +245,11 @@ function MessagesPageContent() {
               // Move updated conversation to top
               return [updated, ...prev.filter((c) => c.id !== convId)];
             });
+          } else if (payload.type === "conversation.message_deleted") {
+            const { conversation_id, message_id } = payload;
+            if (conversation_id === activeConvIdRef.current) {
+              setMessages((prev) => prev.filter((m) => m.id !== message_id));
+            }
           } else if (payload.type === "conversation.read") {
             const { conversation_id, user_id } = payload;
             if (user_id === currentUser?.id) {
@@ -276,14 +286,19 @@ function MessagesPageContent() {
   }, [currentUser]);
 
   // 6. Handle Send Message
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendMessage = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!activeConvId || (!messageText.trim() && attachments.length === 0)) return;
 
-    const textToSend = messageText.trim();
+    const rawText = messageText.trim();
+    const textToSend = replyingTo
+      ? `↩ ${replyingTo.senderName}: "${replyingTo.body.slice(0, 80)}${replyingTo.body.length > 80 ? "…" : ""}"\n${rawText}`
+      : rawText;
     const currentAttachments = [...attachments];
+    const prevReply = replyingTo;
     setMessageText("");
     setAttachments([]);
+    setReplyingTo(null);
     setShowAttachInput(false);
     setSending(true);
 
@@ -312,15 +327,144 @@ function MessagesPageContent() {
       });
     } catch (err: any) {
       toast.error(err.message || "Failed to send message.");
-      setMessageText(textToSend);
+      setMessageText(rawText);
       setAttachments(currentAttachments);
+      setReplyingTo(prevReply);
     } finally {
       setSending(false);
     }
   };
 
+  const dmActions = useChatMessageActions({
+    scopeKey: `dm_${activeConvId || "none"}`,
+    showToast,
+    onDeleteMessage: async (messageId) => {
+      if (!activeConvId) return;
+      try {
+        await api.deleteConversationMessage(activeConvId, messageId);
+        setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        showToast("Message deleted", "info");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to delete message", "error");
+      }
+    },
+  });
+
   // Find active conversation object
   const activeConv = conversations.find((c) => c.id === activeConvId);
+
+  const dmMemberNamesById = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    if (activeConv) {
+      for (const p of activeConv.participants) {
+        map[p.id] = p.display_name;
+      }
+    }
+    if (currentUser) {
+      map[currentUser.id] = currentUser.display_name;
+    }
+    return map;
+  }, [activeConv, currentUser]);
+
+  const jumpToDmMessage = (targetId: string) => {
+    const el = document.getElementById(`dm-msg-${targetId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedMsgId(targetId);
+      setTimeout(() => setHighlightedMsgId(null), 1800);
+    }
+  };
+
+  const normalizedDmMessages: ChatMessageItem[] = React.useMemo(() => {
+    return messages.map((msg) => {
+      const isMe = msg.sender_id === currentUser?.id;
+      const extraContent =
+        msg.shared_post || msg.shared_event || (msg.media_asset_ids && msg.media_asset_ids.length > 0) ? (
+          <div className="wa-shared-stack">
+            {msg.shared_post && (
+              <Link
+                href={`/feed?post=${msg.shared_post.id}`}
+                className={`wa-shared-card ${
+                  isMe ? "wa-shared-card--own" : "wa-shared-card--other"
+                }`}
+              >
+                <div className="wa-shared-card-eyebrow">
+                  <span>
+                    @{msg.shared_post.author_username ||
+                      msg.shared_post.author_display_name ||
+                      "user"}
+                  </span>
+                  <ExternalLink size={11} />
+                </div>
+                {msg.shared_post.title && (
+                  <div className="wa-shared-card-title">{msg.shared_post.title}</div>
+                )}
+                {msg.shared_post.body && (
+                  <div className="wa-shared-card-body">{msg.shared_post.body}</div>
+                )}
+                {msg.shared_post.media_asset_ids?.length > 0 && (
+                  <div className="wa-shared-card-meta">
+                    <ImageIcon size={12} />
+                    <span>{msg.shared_post.media_asset_ids.length} photo(s)</span>
+                  </div>
+                )}
+              </Link>
+            )}
+
+            {msg.shared_event && (
+              <Link
+                href={`/spaces/${msg.shared_event.slug || msg.shared_event.id}`}
+                className={`wa-shared-card ${
+                  isMe ? "wa-shared-card--own" : "wa-shared-card--other"
+                }`}
+              >
+                <div className="wa-shared-card-eyebrow">
+                  <Calendar size={12} /> Event Invitation
+                </div>
+                <div className="wa-shared-card-title">{msg.shared_event.title}</div>
+              </Link>
+            )}
+
+            {msg.media_asset_ids && msg.media_asset_ids.length > 0 && (
+              <div className="wa-media-stack">
+                {msg.media_asset_ids.map((url, idx) => (
+                  <img
+                    key={idx}
+                    src={url}
+                    alt="Shared media"
+                    className="wa-media-img"
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ) : undefined;
+
+      const primaryUrl =
+        (msg.media_asset_ids && msg.media_asset_ids[0]) ||
+        (msg.shared_event ? `/spaces/${msg.shared_event.slug || msg.shared_event.id}` : null) ||
+        (msg.shared_post ? `/feed?post=${msg.shared_post.id}` : null);
+
+      return {
+        id: msg.id,
+        senderId: msg.sender_id,
+        senderName: msg.sender.display_name,
+        body: msg.body || "",
+        createdAt: msg.created_at,
+        reactions: localReactions[msg.id] || {},
+        mediaAssetIds: msg.media_asset_ids || [],
+        status: isMe ? "delivered" : undefined,
+        extraContent,
+        primaryUrl,
+        isStarred: dmActions.starredIds.has(msg.id),
+        isPinned: dmActions.pinnedMessageId === msg.id,
+      };
+    });
+  }, [messages, currentUser?.id, localReactions, dmActions.starredIds, dmActions.pinnedMessageId]);
+
+  const pinnedDmItem = normalizedDmMessages.find(
+    (m) => m.id === dmActions.pinnedMessageId
+  );
 
   // Helper to determine display title and avatar for a conversation
   const getConvDetails = (conv: ConversationResponse) => {
@@ -701,9 +845,64 @@ function MessagesPageContent() {
                         </div>
                       </div>
                     </div>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                      {messages.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => dmActions.setShowStarredOnly((v) => !v)}
+                            className={`wa-sticky-search-btn ${dmActions.showStarredOnly ? "active" : ""}`}
+                            title="Filter starred messages"
+                            aria-label="Filter starred messages"
+                          >
+                            <Star
+                              className="wa-sticky-search-icon"
+                              fill={dmActions.showStarredOnly ? "currentColor" : "none"}
+                            />
+                            <span className="wa-sticky-search-label">Starred</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsChatSearchOpen((v) => !v)}
+                            className={`wa-sticky-search-btn ${isChatSearchOpen ? "active" : ""}`}
+                            title="Search messages"
+                            aria-label="Search messages"
+                          >
+                            <Search className="wa-sticky-search-icon" />
+                            <span className="wa-sticky-search-label">Search</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
+
+              {isChatSearchOpen && (
+                <ChatSearchBar
+                  value={chatSearchQuery}
+                  onChange={setChatSearchQuery}
+                  onClose={() => {
+                    setIsChatSearchOpen(false);
+                    setChatSearchQuery("");
+                  }}
+                  matchCount={
+                    chatSearchQuery.trim()
+                      ? normalizedDmMessages.filter((m) =>
+                          m.body.toLowerCase().includes(chatSearchQuery.trim().toLowerCase())
+                        ).length
+                      : undefined
+                  }
+                  placeholder="Search conversation..."
+                />
+              )}
+
+              <PinnedMessageBar
+                message={pinnedDmItem}
+                onJump={jumpToDmMessage}
+                onUnpin={dmActions.clearPin}
+              />
 
               {/* Message Stream */}
               <div
@@ -746,102 +945,35 @@ function MessagesPageContent() {
                   </div>
                 ) : (
                   (() => {
-                    const filteredMessages = searchQuery.trim()
-                      ? messages.filter(
-                          (m) =>
-                            m.body?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                            m.sender?.display_name?.toLowerCase().includes(searchQuery.toLowerCase())
-                        )
-                      : messages;
+                    const activeQuery = chatSearchQuery.trim().toLowerCase();
+                    const filteredMessages = normalizedDmMessages.filter((item) => {
+                      if (dmActions.showStarredOnly && !dmActions.starredIds.has(item.id)) {
+                        return false;
+                      }
+                      if (activeQuery) {
+                        return (
+                          item.body.toLowerCase().includes(activeQuery) ||
+                          item.senderName.toLowerCase().includes(activeQuery)
+                        );
+                      }
+                      return true;
+                    });
 
-                    if (filteredMessages.length === 0 && searchQuery.trim()) {
+                    if (filteredMessages.length === 0) {
                       return (
                         <div className="wa-search-empty">
-                          No messages matching &ldquo;{searchQuery}&rdquo;
+                          {dmActions.showStarredOnly
+                            ? "No starred messages yet. Right-click a message and choose Star."
+                            : `No messages matching "${chatSearchQuery}"`}
                         </div>
                       );
                     }
 
-                    const normalized: ChatMessageItem[] = filteredMessages.map((msg) => {
-                      const isMe = msg.sender_id === currentUser?.id;
-                      const extraContent =
-                        msg.shared_post || msg.shared_event || (msg.media_asset_ids && msg.media_asset_ids.length > 0) ? (
-                          <div className="wa-shared-stack">
-                            {msg.shared_post && (
-                              <Link
-                                href={`/feed?post=${msg.shared_post.id}`}
-                                className={`wa-shared-card ${
-                                  isMe ? "wa-shared-card--own" : "wa-shared-card--other"
-                                }`}
-                              >
-                                <div className="wa-shared-card-eyebrow">
-                                  <span>
-                                    @{msg.shared_post.author_username ||
-                                      msg.shared_post.author_display_name ||
-                                      "user"}
-                                  </span>
-                                  <ExternalLink size={11} />
-                                </div>
-                                {msg.shared_post.title && (
-                                  <div className="wa-shared-card-title">{msg.shared_post.title}</div>
-                                )}
-                                {msg.shared_post.body && (
-                                  <div className="wa-shared-card-body">{msg.shared_post.body}</div>
-                                )}
-                                {msg.shared_post.media_asset_ids?.length > 0 && (
-                                  <div className="wa-shared-card-meta">
-                                    <ImageIcon size={12} />
-                                    <span>{msg.shared_post.media_asset_ids.length} photo(s)</span>
-                                  </div>
-                                )}
-                              </Link>
-                            )}
-
-                            {msg.shared_event && (
-                              <Link
-                                href={`/spaces/${msg.shared_event.slug || msg.shared_event.id}`}
-                                className={`wa-shared-card ${
-                                  isMe ? "wa-shared-card--own" : "wa-shared-card--other"
-                                }`}
-                              >
-                                <div className="wa-shared-card-eyebrow">
-                                  <Calendar size={12} /> Event Invitation
-                                </div>
-                                <div className="wa-shared-card-title">{msg.shared_event.title}</div>
-                              </Link>
-                            )}
-
-                            {msg.media_asset_ids && msg.media_asset_ids.length > 0 && (
-                              <div className="wa-media-stack">
-                                {msg.media_asset_ids.map((url, idx) => (
-                                  <img
-                                    key={idx}
-                                    src={url}
-                                    alt="Shared media"
-                                    className="wa-media-img"
-                                  />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ) : undefined;
-
-                      return {
-                        id: msg.id,
-                        senderId: msg.sender_id,
-                        senderName: msg.sender.display_name,
-                        body: msg.body || "",
-                        createdAt: msg.created_at,
-                        reactions: localReactions[msg.id] || {},
-                        status: isMe ? "delivered" : undefined,
-                        extraContent,
-                      };
-                    });
-
-                    return normalized.map((item, idx) => {
-                      const prev = idx > 0 ? normalized[idx - 1] : undefined;
+                    return filteredMessages.map((item, idx) => {
+                      const prev = idx > 0 ? filteredMessages[idx - 1] : undefined;
                       const showDatePill = !prev || !isSameDay(prev.createdAt, item.createdAt);
                       const isGrouped = shouldGroupWithPrevious(item, prev);
+                      const isOwnMsg = item.senderId === currentUser?.id;
 
                       return (
                         <React.Fragment key={item.id}>
@@ -849,12 +981,18 @@ function MessagesPageContent() {
                           <div id={`dm-msg-${item.id}`}>
                             <ChatBubble
                               message={item}
-                              isOwn={item.senderId === currentUser?.id}
+                              isOwn={isOwnMsg}
                               isGrouped={isGrouped}
                               isHighlighted={highlightedMsgId === item.id}
-                              searchQuery={searchQuery}
+                              searchQuery={chatSearchQuery}
                               currentUserId={currentUser?.id}
                               showSenderName={activeConv.type === "group"}
+                              canDelete={isOwnMsg}
+                              isStarred={dmActions.starredIds.has(item.id)}
+                              isPinned={dmActions.pinnedMessageId === item.id}
+                              selectionMode={dmActions.selectionMode}
+                              isSelected={dmActions.selectedIds.has(item.id)}
+                              onToggleSelect={dmActions.toggleSelectId}
                               onReply={(m) =>
                                 setReplyingTo({
                                   id: m.id,
@@ -875,14 +1013,33 @@ function MessagesPageContent() {
                                   return { ...prevReactions, [messageId]: msgReacts };
                                 });
                               }}
-                              onJumpToMessage={(targetId) => {
-                                const el = document.getElementById(`dm-msg-${targetId}`);
-                                if (el) {
-                                  el.scrollIntoView({ behavior: "smooth", block: "center" });
-                                  setHighlightedMsgId(targetId);
-                                  setTimeout(() => setHighlightedMsgId(null), 1800);
-                                }
-                              }}
+                              onDelete={
+                                isOwnMsg
+                                  ? async (messageId) => {
+                                      if (!activeConvId) return;
+                                      try {
+                                        await api.deleteConversationMessage(activeConvId, messageId);
+                                        setMessages((prev) => prev.filter((m) => m.id !== messageId));
+                                        showToast("Message deleted", "info");
+                                      } catch (err) {
+                                        showToast(
+                                          err instanceof Error ? err.message : "Failed to delete message",
+                                          "error"
+                                        );
+                                      }
+                                    }
+                                  : undefined
+                              }
+                              onInfo={dmActions.setInfoMessage}
+                              onCopy={dmActions.copyMessage}
+                              onForward={(m) => dmActions.setForwardMessages([m])}
+                              onPin={dmActions.togglePin}
+                              onStar={dmActions.toggleStar}
+                              onEnterSelectMode={dmActions.enterSelectMode}
+                              onSaveAs={dmActions.saveAsMessage}
+                              onShare={dmActions.shareMessage}
+                              onOpenWith={dmActions.openWithMessage}
+                              onJumpToMessage={jumpToDmMessage}
                             />
                           </div>
                         </React.Fragment>
@@ -893,171 +1050,89 @@ function MessagesPageContent() {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Message Input Bar */}
-              <div
-                style={{
-                  padding: "12px 16px",
-                  background: "var(--mosaic-color-surface)",
-                  borderTop: "1px solid var(--mosaic-color-border-subtle)",
-                }}
-              >
-                {/* Attachments preview */}
-                {attachments.length > 0 && (
-                  <div
-                    style={{
-                      display: "flex",
-                      gap: "8px",
-                      flexWrap: "wrap",
-                      marginBottom: "8px",
-                    }}
-                  >
-                    {attachments.map((att, idx) => (
-                      <div
-                        key={idx}
+              {/* Message Input Bar or Selection Toolbar */}
+              {dmActions.selectionMode ? (
+                <ChatSelectionBar
+                  selectedCount={dmActions.selectedIds.size}
+                  canDeleteAny={normalizedDmMessages.some(
+                    (m) => dmActions.selectedIds.has(m.id) && m.senderId === currentUser?.id
+                  )}
+                  onCopy={() => dmActions.copySelected(normalizedDmMessages)}
+                  onStar={dmActions.starSelected}
+                  onForward={() => dmActions.forwardSelected(normalizedDmMessages)}
+                  onDelete={() =>
+                    dmActions.deleteSelected(
+                      normalizedDmMessages,
+                      (m) => m.senderId === currentUser?.id
+                    )
+                  }
+                  onCancel={dmActions.exitSelectMode}
+                />
+              ) : (
+                <div>
+                  {showAttachInput && (
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "8px",
+                        padding: "8px 12px",
+                        background: "var(--mosaic-color-surface-sunken)",
+                        borderTop: "1px solid var(--mosaic-color-border-subtle)",
+                      }}
+                    >
+                      <input
+                        type="url"
+                        placeholder="Paste photo/image URL..."
+                        value={attachUrl}
+                        onChange={(e) => setAttachUrl(e.target.value)}
                         style={{
-                          position: "relative",
-                          width: "50px",
-                          height: "50px",
-                          borderRadius: "var(--mosaic-radius-md)",
-                          overflow: "hidden",
-                          border: "1px solid var(--mosaic-color-border-subtle)",
+                          flex: 1,
+                          background: "none",
+                          border: "none",
+                          outline: "none",
+                          fontSize: "0.875rem",
+                          color: "var(--mosaic-color-text-primary)",
+                        }}
+                      />
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          if (attachUrl.trim()) {
+                            setAttachments((prev) => [...prev, attachUrl.trim()]);
+                            setAttachUrl("");
+                            setShowAttachInput(false);
+                          }
                         }}
                       >
-                        <img
-                          src={att}
-                          alt="preview"
-                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        />
-                        <button
-                          type="button"
-                          aria-label="Remove attachment"
-                          onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                          style={{
-                            position: "absolute",
-                            top: "2px",
-                            right: "2px",
-                            background: "rgba(0,0,0,0.6)",
-                            color: "#fff",
-                            border: "none",
-                            borderRadius: "50%",
-                            width: "16px",
-                            height: "16px",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            cursor: "pointer",
-                            padding: 0,
-                          }}
-                        >
-                          <X size={10} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                        Attach
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setShowAttachInput(false)}
+                      >
+                        <X size={14} />
+                      </Button>
+                    </div>
+                  )}
 
-                {/* Attachment URL popover */}
-                {showAttachInput && (
-                  <div
-                    style={{
-                      display: "flex",
-                      gap: "8px",
-                      marginBottom: "10px",
-                      padding: "8px 10px",
-                      background: "var(--mosaic-color-surface-sunken)",
-                      borderRadius: "var(--mosaic-radius-md)",
-                      border: "1px solid var(--mosaic-color-border-subtle)",
-                    }}
-                  >
-                    <input
-                      type="url"
-                      placeholder="Paste photo/image URL..."
-                      value={attachUrl}
-                      onChange={(e) => setAttachUrl(e.target.value)}
-                      style={{
-                        flex: 1,
-                        background: "none",
-                        border: "none",
-                        outline: "none",
-                        fontSize: "0.875rem",
-                        color: "var(--mosaic-color-text-primary)",
-                      }}
-                    />
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        if (attachUrl.trim()) {
-                          setAttachments((prev) => [...prev, attachUrl.trim()]);
-                          setAttachUrl("");
-                          setShowAttachInput(false);
-                        }
-                      }}
-                    >
-                      Attach
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setShowAttachInput(false)}
-                    >
-                      <X size={14} />
-                    </Button>
-                  </div>
-                )}
-
-                <form
-                  onSubmit={handleSendMessage}
-                  style={{ display: "flex", alignItems: "center", gap: "8px" }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setShowAttachInput(!showAttachInput)}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      cursor: "pointer",
-                      padding: "8px",
-                      color: attachments.length > 0
-                        ? "var(--mosaic-color-brand-primary)"
-                        : "var(--mosaic-color-text-secondary)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                    title="Attach image"
-                  >
-                    <Paperclip size={20} />
-                  </button>
-
-                  <input
-                    type="text"
-                    placeholder="Type a message..."
+                  <ChatComposer
                     value={messageText}
-                    onChange={(e) => setMessageText(e.target.value)}
-                    style={{
-                      flex: 1,
-                      padding: "10px 14px",
-                      borderRadius: "var(--mosaic-radius-lg)",
-                      border: "1px solid var(--mosaic-color-border-subtle)",
-                      background: "var(--mosaic-color-surface)",
-                      color: "var(--mosaic-color-text-primary)",
-                      fontSize: "0.9375rem",
-                      outline: "none",
-                    }}
+                    onChange={setMessageText}
+                    onSend={() => void handleSendMessage()}
+                    isSending={sending}
+                    placeholder="Type a message..."
+                    replyingTo={replyingTo}
+                    onCancelReply={() => setReplyingTo(null)}
+                    attachments={attachments}
+                    onRemoveAttachment={(idx) =>
+                      setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    onAttachClick={() => setShowAttachInput((v) => !v)}
                   />
-
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    type="submit"
-                    isLoading={sending}
-                    disabled={!messageText.trim() && attachments.length === 0}
-                  >
-                    <Send size={16} />
-                  </Button>
-                </form>
-              </div>
+                </div>
+              )}
             </>
           ) : (
             <div
@@ -1117,6 +1192,17 @@ function MessagesPageContent() {
           }}
         />
       )}
+
+      {/* Message Info & Forward Modals */}
+      <MessageInfoModal
+        message={dmActions.infoMessage}
+        memberNamesById={dmMemberNamesById}
+        onClose={() => dmActions.setInfoMessage(null)}
+      />
+      <ForwardMessageModal
+        messages={dmActions.forwardMessages}
+        onClose={() => dmActions.setForwardMessages([])}
+      />
 
       {/* Responsive mobile style overrides */}
       <style jsx global>{`

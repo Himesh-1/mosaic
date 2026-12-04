@@ -6,18 +6,16 @@ import {
   AlertCircle,
   BellRing,
   Calendar,
+  CheckSquare,
+  ChevronRight,
   Clock,
   FileText,
   Flame,
-  Image as ImageIcon,
+  Megaphone,
   Sparkles,
+  Vote,
   X,
-  Zap,
-  CheckCircle2,
-  Heart,
-  Gift,
   SlidersHorizontal,
-  Users as UsersIcon,
 } from "lucide-react";
 import {
   ActivityEventResponse,
@@ -28,7 +26,7 @@ import { Button } from "../../../../components/Button";
 import { ActivityEventCard } from "./activity/ActivityEventCard";
 import { CommunalShareDock } from "./CommunalShareDock";
 import { SpaceStoriesBar } from "../../../../components/instagram/SpaceStoriesBar";
-import { StoryItem } from "../../../../components/instagram/StoryViewerModal";
+import { CheckCircle2 } from "lucide-react";
 
 interface SpaceDashboardProps {
   events: ActivityEventResponse[];
@@ -133,13 +131,6 @@ export function SpaceDashboard({
   // 3. Recent Shared Assets
   const recentAssets = [...assets].slice(0, 4);
 
-  // 4. Latest Activity events (compact)
-  // Activity events are sequence ordered oldest-first, so reverse only the recent window.
-  const compactEvents = [...events]
-    .sort((a, b) => a.sequence - b.sequence)
-    .slice(-6)
-    .reverse();
-
   // Find latest announcement
   const announcements = artifacts.filter((a) => a.type === "announcement");
   const sortedAnnouncements = [...announcements].sort(
@@ -155,6 +146,7 @@ export function SpaceDashboard({
 
   const [dismissedFlashId, setDismissedFlashId] = useState<string | null>(null);
   const [hasHydrated, setHasHydrated] = useState(false);
+  const [activityFilter, setActivityFilter] = useState<"all" | "decisions" | "announcements" | "media">("all");
   const lastPlayedAnnId = useRef<string | null>(null);
   const unavailableOverviewData = [
     artifactsUnavailable ? "Space updates" : null,
@@ -476,16 +468,22 @@ export function SpaceDashboard({
           role="region"
           aria-label="Pinned Announcement"
         >
-          <div className="pinned-announcement-badge">
-            <Sparkles size={14} />
-            <span>Announcement</span>
+          <div className="pinned-announcement-layout">
+            <div className="pinned-announcement-icon-wrap" aria-hidden="true">
+              <Megaphone size={17} />
+            </div>
+            <div className="pinned-announcement-content">
+              <div className="pinned-announcement-badge">
+                <span>Announcement</span>
+              </div>
+              <h3 className="pinned-announcement-title">
+                {latestAnnouncement.content?.title}
+              </h3>
+              <p className="pinned-announcement-body">
+                {latestAnnouncement.content?.body}
+              </p>
+            </div>
           </div>
-          <h3 className="pinned-announcement-title">
-            {latestAnnouncement.content?.title}
-          </h3>
-          <p className="pinned-announcement-body">
-            {latestAnnouncement.content?.body}
-          </p>
         </div>
       ) : null}
 
@@ -588,6 +586,11 @@ export function SpaceDashboard({
             <div className="space-overview-panel-title">
               <AlertCircle size={18} color="var(--mosaic-color-brand-strong)" />
               <h3 id="space-overview-attention-title">Needs Attention</h3>
+              {openPolls.length + pendingChecklistItems.length > 0 && (
+                <span className="overview-count-pill">
+                  {openPolls.length + pendingChecklistItems.length} open
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -609,7 +612,7 @@ export function SpaceDashboard({
           ) : openPolls.length === 0 && pendingChecklistItems.length === 0 ? (
             <div className="overview-empty-state">
               <CheckCircle2 size={23} aria-hidden="true" />
-              <span>No open polls or checklist tasks right now.</span>
+              <span>All caught up — no open polls or tasks right now.</span>
             </div>
           ) : (
             <div className="overview-item-list">
@@ -620,12 +623,18 @@ export function SpaceDashboard({
                   className="overview-item-button poll"
                   onClick={() => onNavigateTab("organize")}
                 >
-                  <span className="overview-item-title">
-                    {poll.content?.question || "Group poll"}
+                  <span className="overview-item-icon overview-item-icon--poll" aria-hidden="true">
+                    <Vote size={15} />
                   </span>
-                  <span className="overview-item-meta">
-                    Open for group votes
+                  <span className="overview-item-content">
+                    <span className="overview-item-title">
+                      {poll.content?.question || "Group poll"}
+                    </span>
+                    <span className="overview-item-meta">
+                      Open for group votes
+                    </span>
                   </span>
+                  <ChevronRight size={15} className="overview-item-chevron" aria-hidden="true" />
                 </button>
               ))}
 
@@ -636,10 +645,16 @@ export function SpaceDashboard({
                   className="overview-item-button task"
                   onClick={() => onNavigateTab("organize")}
                 >
-                  <span className="overview-item-title">{item.text}</span>
-                  <span className="overview-item-meta">
-                    From {item.checklistTitle}
+                  <span className="overview-item-icon overview-item-icon--task" aria-hidden="true">
+                    <CheckSquare size={15} />
                   </span>
+                  <span className="overview-item-content">
+                    <span className="overview-item-title">{item.text}</span>
+                    <span className="overview-item-meta">
+                      From {item.checklistTitle}
+                    </span>
+                  </span>
+                  <ChevronRight size={15} className="overview-item-chevron" aria-hidden="true" />
                 </button>
               ))}
             </div>
@@ -687,23 +702,29 @@ export function SpaceDashboard({
                   className="overview-item-button schedule"
                   onClick={() => onNavigateTab("event")}
                 >
-                  <span className="overview-item-title">{item.title}</span>
-                  <span className="overview-item-meta">
-                    <time
-                      dateTime={
-                        hasHydrated ? item.startTime?.toISOString() : undefined
-                      }
-                    >
-                      {hasHydrated && item.startTime
-                        ? item.startTime.toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })
-                        : "Local time"}
-                    </time>
-                    <span>•</span>
-                    <span>{item.venue}</span>
+                  <span className="overview-item-icon overview-item-icon--schedule" aria-hidden="true">
+                    <Calendar size={15} />
                   </span>
+                  <span className="overview-item-content">
+                    <span className="overview-item-title">{item.title}</span>
+                    <span className="overview-item-meta">
+                      <time
+                        dateTime={
+                          hasHydrated ? item.startTime?.toISOString() : undefined
+                        }
+                      >
+                        {hasHydrated && item.startTime
+                          ? item.startTime.toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "Local time"}
+                      </time>
+                      <span>•</span>
+                      <span>{item.venue}</span>
+                    </span>
+                  </span>
+                  <ChevronRight size={15} className="overview-item-chevron" aria-hidden="true" />
                 </button>
               ))}
             </div>
@@ -754,23 +775,31 @@ export function SpaceDashboard({
                 </div>
               ) : (
                 <div className="overview-gallery-grid">
-                  {recentAssets.map((asset) => (
-                    <button
-                      key={asset.id}
-                      type="button"
-                      className="overview-gallery-item"
-                      onClick={() => onNavigateTab("gallery")}
-                      aria-label={`Open gallery, including ${asset.original_name}`}
-                      title={asset.original_name}
-                    >
-                      {asset.mime_type.startsWith("image/") ? (
-                        <ImageIcon size={16} aria-hidden="true" />
-                      ) : (
-                        <FileText size={16} aria-hidden="true" />
-                      )}
-                      <span>{asset.original_name}</span>
-                    </button>
-                  ))}
+                  {recentAssets.map((asset) => {
+                    const thumbSrc = asset.thumbnail_url || asset.download_url;
+                    const isImg = asset.mime_type.startsWith("image/") && thumbSrc;
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        className="overview-gallery-item"
+                        onClick={() => onNavigateTab("gallery")}
+                        aria-label={`Open gallery, including ${asset.original_name}`}
+                        title={asset.original_name}
+                      >
+                        {isImg ? (
+                          <img
+                            src={thumbSrc}
+                            alt={asset.original_name}
+                            className="overview-gallery-thumb"
+                          />
+                        ) : (
+                          <FileText size={16} aria-hidden="true" />
+                        )}
+                        <span>{asset.original_name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -787,36 +816,108 @@ export function SpaceDashboard({
           <div className="space-overview-panel-title">
             <Activity size={18} color="var(--mosaic-color-brand-primary)" />
             <h3 id="space-overview-activity-title">Recent Space Activity</h3>
+            {events.length > 0 && (
+              <span className="overview-count-pill">{events.length}</span>
+            )}
           </div>
           <button
             type="button"
             onClick={() => onNavigateTab("chat")}
             className="space-overview-section-link"
           >
-            Open Chat & History →
+            Open Chat &amp; History →
           </button>
         </div>
 
-        <div className="activity-timeline-feed">
-          {compactEvents.length === 0 ? (
-            <div
-              className="overview-empty-state"
-              role={connectionStatus === "connected" ? "status" : "alert"}
-            >
-              <Activity size={21} aria-hidden="true" />
-              <span>
-                {connectionStatus === "connected"
-                  ? "No activity recorded in this Space yet."
-                  : connectionStatus === "offline"
-                    ? "Recent activity is unavailable offline and will appear when the connection returns."
-                    : "Connecting to load recent activity…"}
-              </span>
-            </div>
-          ) : (
-            compactEvents.map((evt) => (
-              <ActivityEventCard key={evt.event_id} event={evt} />
-            ))
-          )}
+        {events.length > 0 && (
+          <div className="tl-filter-bar" role="tablist" aria-label="Filter timeline activity">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "decisions", label: "Polls & Tasks" },
+                { id: "announcements", label: "Announcements" },
+                { id: "media", label: "Media & Members" },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={activityFilter === f.id}
+                onClick={() => setActivityFilter(f.id)}
+                className={`tl-filter-pill ${activityFilter === f.id ? "active" : ""}`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="activity-timeline-feed tl-feed-container">
+          {(() => {
+            const orderedEvents = [...events].sort((a, b) => b.sequence - a.sequence);
+            const filteredEvents = orderedEvents.filter((evt) => {
+              if (activityFilter === "all") return true;
+              const dType = evt.data?.type;
+              if (activityFilter === "decisions") {
+                return (
+                  evt.type === "poll.voted" ||
+                  evt.type === "checklist.updated" ||
+                  evt.type === "decision.recorded" ||
+                  (evt.type === "artifact.created" && (dType === "poll" || dType === "checklist" || dType === "decision"))
+                );
+              }
+              if (activityFilter === "announcements") {
+                return (
+                  evt.type === "announcement.created" ||
+                  (evt.type === "artifact.created" && dType === "announcement")
+                );
+              }
+              if (activityFilter === "media") {
+                return (
+                  evt.type === "membership.joined" ||
+                  evt.type === "membership.removed" ||
+                  (evt.type === "artifact.created" && dType === "file")
+                );
+              }
+              return true;
+            });
+            const visibleEvents = filteredEvents.slice(0, 12);
+
+            if (orderedEvents.length === 0) {
+              return (
+                <div
+                  className="overview-empty-state"
+                  role={connectionStatus === "connected" ? "status" : "alert"}
+                >
+                  <Activity size={21} aria-hidden="true" />
+                  <span>
+                    {connectionStatus === "connected"
+                      ? "No activity recorded in this Space yet."
+                      : connectionStatus === "offline"
+                        ? "Recent activity is unavailable offline and will appear when the connection returns."
+                        : "Connecting to load recent activity…"}
+                  </span>
+                </div>
+              );
+            }
+
+            if (visibleEvents.length === 0) {
+              return (
+                <div className="overview-empty-state">
+                  <span>No updates match this filter yet.</span>
+                </div>
+              );
+            }
+
+            return visibleEvents.map((evt, idx) => (
+              <ActivityEventCard
+                key={evt.event_id}
+                event={evt}
+                isLast={idx === visibleEvents.length - 1}
+              />
+            ));
+          })()}
         </div>
       </section>
     </div>

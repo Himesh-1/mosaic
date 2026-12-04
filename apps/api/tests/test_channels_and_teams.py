@@ -519,3 +519,54 @@ def test_voice_websocket_signaling():
         leave_broadcast = ws.receive_json()
         assert leave_broadcast["type"] == "voice.user_left"
         assert leave_broadcast["user_id"] == user_id
+
+
+@pytest.mark.asyncio
+async def test_delete_channel_message_authorization(client: AsyncClient):
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": "ch_del_host@test.com", "password": "password1234", "display_name": "Host"},
+    )
+    space_res = await client.post("/api/v1/spaces", json={"title": "Delete Test Space"})
+    space_id = space_res.json()["id"]
+    chans = (await client.get(f"/api/v1/spaces/{space_id}/channels")).json()
+    gen_id = next(c["id"] for c in chans if c["name"] == "general")
+
+    inv_res = await client.post(f"/api/v1/spaces/{space_id}/invites", json={"mode": "link"})
+    token = inv_res.json()["token"]
+
+    m1_client = AsyncClient(transport=client._transport, base_url=str(client.base_url))
+    m2_client = AsyncClient(transport=client._transport, base_url=str(client.base_url))
+    try:
+        await m1_client.post(f"/api/v1/invites/{token}/join", json={"display_name": "Member One"})
+        await m2_client.post(f"/api/v1/invites/{token}/join", json={"display_name": "Member Two"})
+
+        msg_res = await m1_client.post(
+            f"/api/v1/spaces/{space_id}/channels/{gen_id}/messages",
+            json={"body": "Message from Member One"},
+        )
+        assert msg_res.status_code == 201
+        msg_id = msg_res.json()["id"]
+
+        # Another non-host member cannot delete Member One's message
+        forbidden = await m2_client.delete(f"/api/v1/spaces/{space_id}/channels/{gen_id}/messages/{msg_id}")
+        assert forbidden.status_code == 403
+
+        # Author can delete their own message
+        ok = await m1_client.delete(f"/api/v1/spaces/{space_id}/channels/{gen_id}/messages/{msg_id}")
+        assert ok.status_code == 204
+
+        msgs = (await client.get(f"/api/v1/spaces/{space_id}/channels/{gen_id}/messages")).json()
+        assert all(m["id"] != msg_id for m in msgs)
+
+        # Host can delete another member's message
+        msg2_res = await m2_client.post(
+            f"/api/v1/spaces/{space_id}/channels/{gen_id}/messages",
+            json={"body": "Message from Member Two"},
+        )
+        msg2_id = msg2_res.json()["id"]
+        host_ok = await client.delete(f"/api/v1/spaces/{space_id}/channels/{gen_id}/messages/{msg2_id}")
+        assert host_ok.status_code == 204
+    finally:
+        await m1_client.aclose()
+        await m2_client.aclose()

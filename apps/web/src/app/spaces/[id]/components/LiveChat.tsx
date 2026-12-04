@@ -13,6 +13,7 @@ import {
   Volume2,
   FileText,
   ShieldAlert,
+  Star,
 } from "lucide-react";
 import {
   ChannelMessageResponse,
@@ -28,6 +29,10 @@ import { ChatBubble, DateSeparatorPill } from "../../../../components/chat/ChatB
 import { ChatComposer } from "../../../../components/chat/ChatComposer";
 import { ChatSearchBar } from "../../../../components/chat/ChatSearchBar";
 import { ScrollToBottomButton } from "../../../../components/chat/ScrollToBottomButton";
+import { ChatSelectionBar, PinnedMessageBar } from "../../../../components/chat/ChatOverlays";
+import { ForwardMessageModal } from "../../../../components/chat/ForwardMessageModal";
+import { MessageInfoModal } from "../../../../components/chat/MessageInfoModal";
+import { useChatMessageActions } from "../../../../components/chat/useChatMessageActions";
 import {
   ChatMessageItem,
   formatDatePill,
@@ -61,7 +66,7 @@ export function LiveChat({
   onNavigateToTeams,
 }: LiveChatProps) {
   const queryClient = useQueryClient();
-  const { toast } = useToast();
+  const { showToast, toast } = useToast();
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [inputText, setInputText] = useState("");
   const [replyingTo, setReplyingTo] = useState<ChannelMessageResponse | null>(null);
@@ -171,6 +176,39 @@ export function LiveChat({
     },
   });
 
+  // 4b. Delete Channel Message Mutation
+  const deleteMessageMutation = useMutation({
+    mutationFn: async (messageId: string) => {
+      if (!activeChannel) return;
+      return api.deleteChannelMessage(spaceId, activeChannel.id, messageId);
+    },
+    onSuccess: () => {
+      showToast("Message deleted", "info");
+      void queryClient.invalidateQueries({
+        queryKey: ["channel-messages", spaceId, activeChannel?.id],
+      });
+    },
+    onError: (err: unknown) => {
+      showToast(err instanceof Error ? err.message : "Could not delete message", "error");
+    },
+  });
+
+  const memberNamesById = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const m of members) {
+      map[m.user_id] = m.display_name;
+    }
+    return map;
+  }, [members]);
+
+  const chatActions = useChatMessageActions({
+    scopeKey: `space_${spaceId}_${activeChannel?.id || "default"}`,
+    showToast,
+    onDeleteMessage: async (messageId) => {
+      await deleteMessageMutation.mutateAsync(messageId);
+    },
+  });
+
   // 5. Create Channel Mutation
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,6 +230,47 @@ export function LiveChat({
       toast.error(err?.message || "Failed to create channel");
     } finally {
       setIsCreatingChannel(false);
+    }
+  };
+
+  const normalizedMessages: ChatMessageItem[] = React.useMemo(() => {
+    return messages.map((msg) => {
+      const replyMsg = msg.reply_to_id
+        ? messages.find((m) => m.id === msg.reply_to_id)
+        : null;
+      return {
+        id: msg.id,
+        senderId: msg.sender_id,
+        senderName: msg.sender?.display_name || "Space Member",
+        senderAvatarAssetId: msg.sender?.avatar_asset_id ?? null,
+        body: msg.body,
+        createdAt: msg.created_at,
+        reactions: msg.reactions || {},
+        mediaAssetIds: msg.media_asset_ids || [],
+        status: msg.sender_id === currentUserId ? "delivered" : undefined,
+        isStarred: chatActions.starredIds.has(msg.id),
+        isPinned: chatActions.pinnedMessageId === msg.id,
+        replyTo: replyMsg
+          ? {
+              id: replyMsg.id,
+              senderName: replyMsg.sender?.display_name || "Member",
+              body: replyMsg.body,
+            }
+          : null,
+      };
+    });
+  }, [messages, currentUserId, chatActions.starredIds, chatActions.pinnedMessageId]);
+
+  const pinnedMessageItem = normalizedMessages.find(
+    (m) => m.id === chatActions.pinnedMessageId
+  );
+
+  const jumpToMessage = (targetId: string) => {
+    const el = document.getElementById(`chat-msg-${targetId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedMsgId(targetId);
+      setTimeout(() => setHighlightedMsgId(null), 1800);
     }
   };
 
@@ -395,6 +474,23 @@ export function LiveChat({
                 <span>View Teams & Formation →</span>
               </button>
             )}
+            {activeChannel.type !== "voice" && messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => chatActions.setShowStarredOnly((v) => !v)}
+                className={`wa-sticky-search-btn ${chatActions.showStarredOnly ? "active" : ""}`}
+                title="Show starred messages"
+                aria-label="Filter starred messages"
+              >
+                <Star
+                  className="wa-sticky-search-icon"
+                  fill={chatActions.showStarredOnly ? "currentColor" : "none"}
+                />
+                <span className="wa-sticky-search-label">
+                  {chatActions.showStarredOnly ? "Starred" : "Starred"}
+                </span>
+              </button>
+            )}
             {activeChannel.type !== "voice" && !isSearchOpen && messages.length > 0 && (
               <button
                 type="button"
@@ -458,6 +554,13 @@ export function LiveChat({
             />
           )}
 
+          {/* --- Pinned Message Banner --- */}
+          <PinnedMessageBar
+            message={pinnedMessageItem}
+            onJump={jumpToMessage}
+            onUnpin={chatActions.clearPin}
+          />
+
           {/* --- Messages Stream --- */}
           <div className="wa-stream-wrap">
             <div
@@ -516,50 +619,36 @@ export function LiveChat({
               </div>
             ) : (
               (() => {
-                const filteredMessages = searchQuery.trim()
-                  ? messages.filter(
-                      (m) =>
-                        m.body?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                        m.sender?.display_name?.toLowerCase().includes(searchQuery.toLowerCase())
-                    )
-                  : messages;
+                const filteredNormalized = normalizedMessages.filter((item) => {
+                  if (chatActions.showStarredOnly && !chatActions.starredIds.has(item.id)) {
+                    return false;
+                  }
+                  if (searchQuery.trim()) {
+                    const q = searchQuery.toLowerCase();
+                    return (
+                      item.body.toLowerCase().includes(q) ||
+                      item.senderName.toLowerCase().includes(q)
+                    );
+                  }
+                  return true;
+                });
 
-                if (filteredMessages.length === 0 && searchQuery.trim()) {
+                if (filteredNormalized.length === 0) {
                   return (
                     <div className="wa-search-empty">
-                      No messages matching &ldquo;{searchQuery}&rdquo;
+                      {chatActions.showStarredOnly
+                        ? "No starred messages yet. Right-click a message and choose Star."
+                        : `No messages matching "${searchQuery}"`}
                     </div>
                   );
                 }
 
-                const normalized: ChatMessageItem[] = filteredMessages.map((msg) => {
-                  const replyMsg = msg.reply_to_id
-                    ? messages.find((m) => m.id === msg.reply_to_id)
-                    : null;
-                  return {
-                    id: msg.id,
-                    senderId: msg.sender_id,
-                    senderName: msg.sender?.display_name || "Space Member",
-                    senderAvatarAssetId: msg.sender?.avatar_asset_id ?? null,
-                    body: msg.body,
-                    createdAt: msg.created_at,
-                    reactions: msg.reactions || {},
-                    status: msg.sender_id === currentUserId ? "delivered" : undefined,
-                    replyTo: replyMsg
-                      ? {
-                          id: replyMsg.id,
-                          senderName: replyMsg.sender?.display_name || "Member",
-                          body: replyMsg.body,
-                        }
-                      : null,
-                  };
-                });
-
-                return normalized.map((item, idx) => {
-                  const prev = idx > 0 ? normalized[idx - 1] : undefined;
+                return filteredNormalized.map((item, idx) => {
+                  const prev = idx > 0 ? filteredNormalized[idx - 1] : undefined;
                   const showDatePill = !prev || !isSameDay(prev.createdAt, item.createdAt);
                   const isGrouped = shouldGroupWithPrevious(item, prev);
-                  const rawMsg = filteredMessages[idx];
+                  const rawMsg = messages.find((m) => m.id === item.id);
+                  const canDeleteMsg = !isCompleted && (item.senderId === currentUserId || isHost);
 
                   return (
                     <React.Fragment key={item.id}>
@@ -573,18 +662,34 @@ export function LiveChat({
                           searchQuery={searchQuery}
                           currentUserId={currentUserId}
                           showSenderName={true}
-                          onReply={!cannotPost ? () => setReplyingTo(rawMsg) : undefined}
-                          onReact={(messageId, emoji) =>
-                            toggleReactionMutation.mutate({ messageId, emoji })
+                          canDelete={canDeleteMsg}
+                          isStarred={chatActions.starredIds.has(item.id)}
+                          isPinned={chatActions.pinnedMessageId === item.id}
+                          selectionMode={chatActions.selectionMode}
+                          isSelected={chatActions.selectedIds.has(item.id)}
+                          onToggleSelect={chatActions.toggleSelectId}
+                          onReply={!cannotPost && rawMsg ? () => setReplyingTo(rawMsg) : undefined}
+                          onReact={
+                            !isCompleted
+                              ? (messageId, emoji) =>
+                                  toggleReactionMutation.mutate({ messageId, emoji })
+                              : undefined
                           }
-                          onJumpToMessage={(targetId) => {
-                            const el = document.getElementById(`chat-msg-${targetId}`);
-                            if (el) {
-                              el.scrollIntoView({ behavior: "smooth", block: "center" });
-                              setHighlightedMsgId(targetId);
-                              setTimeout(() => setHighlightedMsgId(null), 1800);
-                            }
-                          }}
+                          onDelete={
+                            canDeleteMsg
+                              ? (messageId) => deleteMessageMutation.mutate(messageId)
+                              : undefined
+                          }
+                          onInfo={chatActions.setInfoMessage}
+                          onCopy={chatActions.copyMessage}
+                          onForward={(m) => chatActions.setForwardMessages([m])}
+                          onPin={chatActions.togglePin}
+                          onStar={chatActions.toggleStar}
+                          onEnterSelectMode={chatActions.enterSelectMode}
+                          onSaveAs={chatActions.saveAsMessage}
+                          onShare={chatActions.shareMessage}
+                          onOpenWith={chatActions.openWithMessage}
+                          onJumpToMessage={jumpToMessage}
                         />
                       </div>
                     </React.Fragment>
@@ -605,8 +710,30 @@ export function LiveChat({
           />
           </div>
 
-          {/* --- Composer Bar --- */}
-          {cannotPost ? (
+          {/* --- Composer or Multi-Select Action Bar --- */}
+          {chatActions.selectionMode ? (
+            <ChatSelectionBar
+              selectedCount={chatActions.selectedIds.size}
+              canDeleteAny={
+                !isCompleted &&
+                normalizedMessages.some(
+                  (m) =>
+                    chatActions.selectedIds.has(m.id) &&
+                    (m.senderId === currentUserId || isHost)
+                )
+              }
+              onCopy={() => chatActions.copySelected(normalizedMessages)}
+              onStar={chatActions.starSelected}
+              onForward={() => chatActions.forwardSelected(normalizedMessages)}
+              onDelete={() =>
+                chatActions.deleteSelected(
+                  normalizedMessages,
+                  (m) => !isCompleted && (m.senderId === currentUserId || isHost)
+                )
+              }
+              onCancel={chatActions.exitSelectMode}
+            />
+          ) : cannotPost ? (
             <div
               style={{
                 padding: "0.75rem 1rem",
@@ -764,6 +891,16 @@ export function LiveChat({
           </div>
         </div>
       )}
+      {/* Message Info & Forward Modals */}
+      <MessageInfoModal
+        message={chatActions.infoMessage}
+        memberNamesById={memberNamesById}
+        onClose={() => chatActions.setInfoMessage(null)}
+      />
+      <ForwardMessageModal
+        messages={chatActions.forwardMessages}
+        onClose={() => chatActions.setForwardMessages([])}
+      />
     </div>
   );
 }

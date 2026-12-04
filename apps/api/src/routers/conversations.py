@@ -762,3 +762,58 @@ async def mark_conversation_read(
         conversation_id=conversation_id,
         last_read_message_id=last_read_id,
     )
+
+
+@router.delete("/{conversation_id}/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation_message(
+    conversation_id: str,
+    message_id: str,
+    current: Tuple[DeviceSession, User] = Depends(get_current_user_and_session),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a direct/group conversation message sent by the current user."""
+    _, current_user = current
+
+    part_stmt = select(ConversationParticipant).where(
+        ConversationParticipant.conversation_id == conversation_id,
+        ConversationParticipant.user_id == current_user.id,
+    )
+    part_res = await db.execute(part_stmt)
+    if not part_res.scalars().first():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a participant in this conversation.",
+        )
+
+    msg = await db.get(ConversationMessage, message_id)
+    if not msg or msg.conversation_id != conversation_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
+
+    if msg.sender_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only delete your own messages.",
+        )
+
+    # Clear participant read pointers referencing this message before deleting
+    all_parts_stmt = select(ConversationParticipant).where(
+        ConversationParticipant.conversation_id == conversation_id,
+    )
+    all_parts = (await db.execute(all_parts_stmt)).scalars().all()
+    all_user_ids = [p.user_id for p in all_parts]
+    for p in all_parts:
+        if p.last_read_message_id == message_id:
+            p.last_read_message_id = None
+
+    await db.delete(msg)
+    await db.commit()
+
+    del_payload = {
+        "type": "conversation.message_deleted",
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+    }
+    for uid in all_user_ids:
+        await connection_manager.publish_to_user(uid, del_payload)
+
+    return None

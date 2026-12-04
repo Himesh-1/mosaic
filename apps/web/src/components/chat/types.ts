@@ -24,9 +24,14 @@ export interface ChatMessageItem {
   status?: "sending" | "sent" | "delivered" | "read";
   /** Optional custom content renderer (e.g. shared post/event cards in DMs) */
   extraContent?: React.ReactNode;
+  /** Optional external/media URL for Open with / Save as actions */
+  primaryUrl?: string | null;
+  downloadName?: string | null;
+  isStarred?: boolean;
+  isPinned?: boolean;
 }
 
-export const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"];
+export const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
 
 export function isSameDay(a: string | Date, b: string | Date): boolean {
   const da = new Date(a);

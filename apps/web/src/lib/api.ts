@@ -1889,6 +1889,13 @@ export const api = {
         body: JSON.stringify({ emoji }),
       },
     ),
+  deleteChannelMessage: (spaceId: string, channelId: string, messageId: string) =>
+    request<void>(
+      `/spaces/${encodeURIComponent(spaceId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: "DELETE",
+      },
+    ),
   createTeam: (spaceId: string, payload: CreateTeamRequest) =>
     request<TeamSummaryResponse>(`/spaces/${encodeURIComponent(spaceId)}/teams`, {
       method: "POST",
@@ -1984,6 +1991,11 @@ export const api = {
     request<{ success: boolean; conversation_id: string; last_read_message_id?: string }>(`/conversations/${encodeURIComponent(id)}/read`, {
       method: "POST",
       body: JSON.stringify(payload || {}),
+    }),
+
+  deleteConversationMessage: (conversationId: string, messageId: string) =>
+    request<void>(`/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`, {
+      method: "DELETE",
     }),
 
   blockUser: (userId: string) =>
