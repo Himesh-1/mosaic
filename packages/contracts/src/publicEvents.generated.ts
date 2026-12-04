@@ -243,6 +243,7 @@ export interface TicketOrderResponse {
   associated_space_id?: string | null;
   items: TicketOrderItemResponse[];
   tickets: IssuedTicketResponse[];
+  checkout_url?: string | null;
 }
 
 export interface TicketOrderListResponse {

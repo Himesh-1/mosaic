@@ -72,6 +72,7 @@ class SpaceResponse(BaseModel):
     completed_at: Optional[datetime] = None
     current_role: str
     member_count: int = 0
+    session_token: Optional[str] = None
 
 
 class ParticipantProfile(BaseModel):

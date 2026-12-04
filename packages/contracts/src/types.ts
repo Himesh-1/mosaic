@@ -274,6 +274,7 @@ export interface SpaceResponse {
   completed_at?: string | null;
   current_role: "host" | "curator" | "member" | "visitor" | string;
   member_count: number;
+  session_token?: string | null;
 }
 
 export interface SpaceSummary {

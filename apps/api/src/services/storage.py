@@ -1,5 +1,6 @@
 import logging
 import socket
+import time
 import urllib.parse
 from typing import Dict, Any, Optional
 import boto3
@@ -15,17 +16,36 @@ class StorageService:
     def __init__(self):
         self.bucket = settings.OBJECT_STORAGE_BUCKET
         self._client = None
+        self._s3_available_cache: Optional[bool] = None
+        self._s3_checked_at: float = 0.0
+        self._s3_cache_ttl_seconds: float = 30.0
 
     def is_s3_available(self) -> bool:
-        """Checks if configured S3/MinIO endpoint is reachable."""
+        """Checks if configured S3/MinIO endpoint is reachable (cached to avoid event-loop stalls)."""
+        now = time.monotonic()
+        if (
+            self._s3_available_cache is not None
+            and (now - self._s3_checked_at) < self._s3_cache_ttl_seconds
+        ):
+            return self._s3_available_cache
+
+        available = False
         try:
             parsed = urllib.parse.urlparse(settings.OBJECT_STORAGE_ENDPOINT)
             host = parsed.hostname or "localhost"
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            with socket.create_connection((host, port), timeout=2.5):
-                return True
+            # In production, never block waiting on localhost MinIO default
+            if settings.ENVIRONMENT.lower() == "production" and host in ("localhost", "127.0.0.1"):
+                available = False
+            else:
+                with socket.create_connection((host, port), timeout=1.0):
+                    available = True
         except Exception:
-            return False
+            available = False
+
+        self._s3_available_cache = available
+        self._s3_checked_at = now
+        return available
 
     def get_client(self):
         if not self.is_s3_available():
@@ -75,7 +95,8 @@ class StorageService:
                 logger.warning(f"Error generating presigned PUT: {exc}")
 
         # Local storage fallback endpoint on FastAPI backend
-        local_url = f"{settings.API_ORIGIN}/api/v1/storage/upload/{storage_key}"
+        api_origin = settings.API_ORIGIN.rstrip("/")
+        local_url = f"{api_origin}/api/v1/storage/upload/{storage_key}"
         return {
             "upload_url": local_url,
             "method": "PUT",
@@ -98,7 +119,8 @@ class StorageService:
                     "Key": storage_key,
                 }
                 if original_name:
-                    params["ResponseContentDisposition"] = f'inline; filename="{original_name}"'
+                    safe_disp_name = original_name.replace('"', "").replace("\r", "").replace("\n", "")
+                    params["ResponseContentDisposition"] = f'inline; filename="{safe_disp_name}"'
 
                 return client.generate_presigned_url(
                     ClientMethod="get_object",
@@ -109,9 +131,10 @@ class StorageService:
                 logger.warning(f"Error generating presigned GET: {exc}")
 
         # Local storage fallback endpoint on FastAPI backend
+        api_origin = settings.API_ORIGIN.rstrip("/")
         encoded_name = urllib.parse.quote(original_name) if original_name else ""
         query = f"?filename={encoded_name}" if encoded_name else ""
-        return f"{settings.API_ORIGIN}/api/v1/storage/download/{storage_key}{query}"
+        return f"{api_origin}/api/v1/storage/download/{storage_key}{query}"
 
 
 storage_service = StorageService()

@@ -45,13 +45,33 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         ]
         return any(path.startswith(prefix) for prefix in sensitive_prefixes)
 
+    def _extract_client_ip(self, request: Request) -> str:
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            first_ip = forwarded_for.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip and real_ip.strip():
+            return real_ip.strip()
+        return request.client.host if request.client else "unknown"
+
     async def dispatch(self, request: Request, call_next):
         if not self._is_rate_limited_route(request.url.path):
             return await call_next(request)
 
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = self._extract_client_ip(request)
         now = time.time()
         window_start = now - self.window_seconds
+
+        # Periodically prune stale IP keys to prevent unbounded memory growth
+        if len(self.requests) > 5000:
+            stale_ips = [
+                ip for ip, timestamps in self.requests.items()
+                if not any(ts > window_start for ts in timestamps)
+            ]
+            for ip in stale_ips:
+                self.requests.pop(ip, None)
 
         # Clean old timestamps
         history = [ts for ts in self.requests[client_ip] if ts > window_start]

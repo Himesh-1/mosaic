@@ -36,14 +36,20 @@ async def readiness_check(db: AsyncSession = Depends(get_db)) -> ReadyResponse:
         checks["database"] = False
 
     # 2. Check Redis
+    redis_client = None
     try:
         redis_client = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0)
         await redis_client.ping()
-        await redis_client.aclose()
         checks["redis"] = True
     except Exception:
         # In SQLite/dev without Redis, mark degraded instead of crashing
         checks["redis"] = False
+    finally:
+        if redis_client is not None:
+            try:
+                await redis_client.aclose()
+            except Exception:
+                pass
 
     all_ok = all(checks.values())
     status = "ok" if all_ok else ("degraded" if checks["database"] else "down")

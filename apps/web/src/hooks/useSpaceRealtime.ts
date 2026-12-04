@@ -162,14 +162,17 @@ export function useSpaceRealtime({
     }
 
     const buildWsUrl = () => {
-      let base = process.env.NEXT_PUBLIC_WS_URL;
+      let base = process.env.NEXT_PUBLIC_WS_URL?.replace(/\/+$/, "");
       if (!base && process.env.NEXT_PUBLIC_API_URL) {
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL;
-        const wsProtocol = apiUrl.startsWith("https:") ? "wss:" : "ws:";
-        const cleanBase = apiUrl
-          .replace(/^https?:\/\//, "")
-          .replace(/\/api\/v1\/?$/, "");
-        base = `${wsProtocol}//${cleanBase}/api/v1/realtime`;
+        const apiUrl = process.env.NEXT_PUBLIC_API_URL.trim().replace(/\/+$/, "");
+        if (apiUrl.startsWith("http://") || apiUrl.startsWith("https://")) {
+          const wsProtocol = apiUrl.startsWith("https:") ? "wss:" : "ws:";
+          const cleanBase = apiUrl
+            .replace(/^https?:\/\//, "")
+            .replace(/\/api\/v1$/, "")
+            .replace(/\/+$/, "");
+          base = `${wsProtocol}//${cleanBase}/api/v1/realtime`;
+        }
       }
       if (!base) {
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -226,7 +229,7 @@ export function useSpaceRealtime({
           // Perform REST catch-up to ensure zero gap
           performCatchup();
 
-          // Start Heartbeat every 60 seconds
+          // Start Heartbeat every 25 seconds (keeps Render/Cloudflare proxies from dropping idle sockets at 60s)
           if (heartbeatIntervalRef.current)
             clearInterval(heartbeatIntervalRef.current);
           heartbeatIntervalRef.current = setInterval(() => {
@@ -238,7 +241,7 @@ export function useSpaceRealtime({
                 }),
               );
             }
-          }, 60000);
+          }, 25000);
         };
 
         ws.onmessage = (event) => {
@@ -261,7 +264,7 @@ export function useSpaceRealtime({
                 clearTimeout(reconnectTimeoutRef.current);
                 reconnectTimeoutRef.current = null;
               }
-              ws.close(1008);
+              ws.close(4001, "Unauthorized");
               return;
             }
 

@@ -215,7 +215,28 @@ import {
   CreateCommentRequest,
 } from "@mosaic/contracts";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/api/v1").replace(
+  /\/+$/,
+  "",
+);
+
+function persistSessionToken(token?: string | null): void {
+  if (!token || typeof window === "undefined") return;
+  try {
+    localStorage.setItem("mosaic_session_token", token);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function clearSessionToken(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem("mosaic_session_token");
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 export class ApiError extends Error {
   code: string;
@@ -242,6 +263,17 @@ export class ApiError extends Error {
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${path}`;
   const headers = new Headers(options.headers || {});
+
+  if (!headers.has("Authorization") && typeof window !== "undefined") {
+    try {
+      const token = localStorage.getItem("mosaic_session_token");
+      if (token) {
+        headers.set("Authorization", `Bearer ${token}`);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
 
   if (
     !headers.has("Content-Type") &&
@@ -332,25 +364,39 @@ export const api = {
       method: "POST",
       headers: mutationId ? { "X-Client-Mutation-Id": mutationId } : undefined,
     }),
-  register: (payload: RegisterRequest) =>
-    request<MeResponse>("/auth/register", {
+  register: async (payload: RegisterRequest) => {
+    const res = await request<MeResponse>("/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
-  login: (payload: LoginRequest) =>
-    request<MeResponse>("/auth/login", {
+    });
+    persistSessionToken(res.session?.token);
+    return res;
+  },
+  login: async (payload: LoginRequest) => {
+    const res = await request<MeResponse>("/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
-  guestLogin: (payload: GuestJoinRequest) =>
-    request<MeResponse>("/auth/guest", {
+    });
+    persistSessionToken(res.session?.token);
+    return res;
+  },
+  guestLogin: async (payload: GuestJoinRequest) => {
+    const res = await request<MeResponse>("/auth/guest", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
-  logout: () =>
-    request<void>("/auth/logout", {
-      method: "POST",
-    }),
+    });
+    persistSessionToken(res.session?.token);
+    return res;
+  },
+  logout: async () => {
+    try {
+      return await request<void>("/auth/logout", {
+        method: "POST",
+      });
+    } finally {
+      clearSessionToken();
+    }
+  },
   requestPasswordReset: (payload: PasswordResetRequest) =>
     request<StatusMessageResponse>("/auth/password-reset/request", {
       method: "POST",
@@ -376,10 +422,12 @@ export const api = {
     request<void>(`/auth/sessions/${sessionId}`, {
       method: "DELETE",
     }),
-  deleteAccount: () =>
-    request<void>("/auth/me", {
+  deleteAccount: async () => {
+    await request<void>("/auth/me", {
       method: "DELETE",
-    }),
+    });
+    clearSessionToken();
+  },
 
   // Devices (Phase 5)
   registerDevice: (payload: RegisterDeviceRequest) =>
@@ -469,11 +517,14 @@ export const api = {
     request<InvitePreviewResponse>(`/invites/${token}/preview`, {
       method: "POST",
     }),
-  joinSpace: (token: string, payload: JoinSpaceRequest = {}) =>
-    request<SpaceResponse>(`/invites/${token}/join`, {
+  joinSpace: async (token: string, payload: JoinSpaceRequest = {}) => {
+    const space = await request<SpaceResponse>(`/invites/${token}/join`, {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    });
+    persistSessionToken(space.session_token);
+    return space;
+  },
 
   // Activity
   getActivity: (

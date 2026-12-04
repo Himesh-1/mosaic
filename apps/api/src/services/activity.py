@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.src.models.activity import ActivityEvent
+from apps.api.src.models.space import Space
 from apps.api.src.models.user import User
 
 logger = logging.getLogger("mosaic.activity")
@@ -260,6 +261,9 @@ async def record_activity_event(
     Atomically allocates the next sequence number and creates an ActivityEvent.
     Must be called inside the active DB transaction.
     """
+    # Serialize per-Space sequence allocation under concurrent PostgreSQL transactions
+    await db.execute(select(Space.id).where(Space.id == space_id).with_for_update())
+
     # 1. Allocate next sequence in transaction
     seq_stmt = select(func.coalesce(func.max(ActivityEvent.sequence), 0) + 1).where(
         ActivityEvent.space_id == space_id
@@ -284,7 +288,7 @@ async def record_activity_event(
     return event
 
 
-def build_event_envelope(event: ActivityEvent, actor: User) -> dict:
+def build_event_envelope(event: ActivityEvent, actor: Optional[User]) -> dict:
     """Format ActivityEvent into the standard SYSTEM_DESIGN.md JSON envelope."""
     occurred = event.occurred_at
     if occurred.tzinfo is None:
@@ -297,9 +301,9 @@ def build_event_envelope(event: ActivityEvent, actor: User) -> dict:
         "type": event.type,
         "occurred_at": occurred.isoformat(),
         "actor": {
-            "id": actor.id,
-            "display_name": actor.display_name,
-            "avatar_asset_id": actor.avatar_asset_id,
+            "id": actor.id if actor else event.actor_id,
+            "display_name": actor.display_name if actor else "Member",
+            "avatar_asset_id": actor.avatar_asset_id if actor else None,
         },
         "data": event.payload,
     }

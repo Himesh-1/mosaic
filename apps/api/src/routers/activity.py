@@ -59,9 +59,9 @@ async def get_space_activity(
             type=ev.type,
             occurred_at=ev.occurred_at,
             actor=EventActorInfo(
-                id=ev.actor.id,
-                display_name=ev.actor.display_name,
-                avatar_asset_id=ev.actor.avatar_asset_id,
+                id=ev.actor.id if ev.actor else ev.actor_id,
+                display_name=ev.actor.display_name if ev.actor else "Member",
+                avatar_asset_id=ev.actor.avatar_asset_id if ev.actor else None,
             ),
             data=ev.payload,
         )

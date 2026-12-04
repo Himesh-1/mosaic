@@ -14,6 +14,10 @@ def normalize_async_database_url(url: str) -> str:
         url = "postgresql+asyncpg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://"):
         url = "postgresql+asyncpg://" + url[len("postgresql://"):]
+    elif url.startswith("postgresql+psycopg2://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql+psycopg2://"):]
+    elif url.startswith("postgres+asyncpg://"):
+        url = "postgresql+asyncpg://" + url[len("postgres+asyncpg://"):]
 
     if "asyncpg" in url:
         parsed = urllib.parse.urlsplit(url)
@@ -45,14 +49,15 @@ engine_kwargs: dict = {
 
 if "sqlite" not in database_url:
     engine_kwargs.update({
-        "pool_size": 20,
-        "max_overflow": 20,
-        "pool_recycle": 1800,
+        "pool_size": 10,
+        "max_overflow": 10,
+        "pool_recycle": 300,
         "pool_pre_ping": True,
         # Required for PgBouncer / Neon pooler compatibility with asyncpg
         "connect_args": {
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
+            "timeout": 15,
         },
     })
 

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Any
 from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, Index, JSON
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, backref
 from apps.api.src.database import Base
 
 
@@ -46,8 +46,8 @@ class Post(Base):
     target_space = relationship("Space", foreign_keys=[target_space_id])
     video_asset = relationship("Asset", foreign_keys=[video_asset_id])
     thumbnail_asset = relationship("Asset", foreign_keys=[thumbnail_asset_id])
-    comments = relationship("Comment", back_populates="post", cascade="all, delete-orphan", foreign_keys="Comment.post_id")
-    interactions = relationship("PostInteraction", back_populates="post", cascade="all, delete-orphan", foreign_keys="PostInteraction.post_id")
+    comments = relationship("Comment", back_populates="post", cascade="all, delete-orphan", passive_deletes=True, foreign_keys="Comment.post_id")
+    interactions = relationship("PostInteraction", back_populates="post", cascade="all, delete-orphan", passive_deletes=True, foreign_keys="PostInteraction.post_id")
 
     __table_args__ = (
         Index("ix_posts_type", "type"),
@@ -77,7 +77,11 @@ class Comment(Base):
     # Relationships
     post = relationship("Post", back_populates="comments", foreign_keys=[post_id])
     author = relationship("User", foreign_keys=[author_id])
-    parent = relationship("Comment", remote_side=[id], foreign_keys=[parent_comment_id], backref="replies")
+    parent = relationship("Comment", remote_side=[id], foreign_keys=[parent_comment_id], backref=backref("replies", passive_deletes=True))
+
+    __table_args__ = (
+        Index("ix_comments_post_created", "post_id", "created_at"),
+    )
 
 
 class PostInteraction(Base):

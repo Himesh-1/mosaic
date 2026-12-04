@@ -40,6 +40,7 @@ from apps.api.src.schemas.channel import (
 )
 from apps.api.src.services.channels import seed_space_channels
 from apps.api.src.services.activity import build_event_envelope, connection_manager, record_activity_event
+from apps.api.src.services.storage import storage_service
 from apps.api.src.services.conflict import make_version_conflict_error
 from apps.api.src.services.idempotency import (
     check_idempotency,
@@ -558,9 +559,29 @@ async def update_space(
     if payload.ends_at is not None:
         space.ends_at = payload.ends_at
     if payload.custom_slug is not None:
-        space.custom_slug = payload.custom_slug.strip().lower() if payload.custom_slug.strip() else None
+        new_slug = payload.custom_slug.strip().lower() if payload.custom_slug.strip() else None
+        if new_slug and new_slug != space.custom_slug:
+            existing_slug = await db.execute(
+                select(Space.id).where(func.lower(Space.custom_slug) == new_slug, Space.id != space_id)
+            )
+            if existing_slug.scalar_one_or_none():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"The vanity URL '{new_slug}' is already taken. Please choose another.",
+                )
+        space.custom_slug = new_slug
     if payload.entry_pin is not None:
-        space.entry_pin = payload.entry_pin.strip().upper() if payload.entry_pin.strip() else None
+        new_pin = payload.entry_pin.strip().upper() if payload.entry_pin.strip() else None
+        if new_pin and new_pin != space.entry_pin:
+            existing_pin = await db.execute(
+                select(Space.id).where(func.upper(Space.entry_pin) == new_pin, Space.id != space_id)
+            )
+            if existing_pin.scalar_one_or_none():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"The entry PIN '{new_pin}' is already in use. Please choose another PIN.",
+                )
+        space.entry_pin = new_pin
     if payload.event_type is not None:
         space.event_type = payload.event_type
     if payload.space_type is not None:
@@ -1157,17 +1178,41 @@ async def get_space_summary(
 
     media_previews = []
     for a in assets[:6]:
+        download_url = storage_service.generate_presigned_download_url(
+            storage_key=a.storage_key,
+            original_name=a.original_name,
+            expires_in_seconds=900,
+        )
+        thumbnail_url = (
+            storage_service.generate_presigned_download_url(
+                storage_key=a.thumbnail_key,
+                original_name=f"thumb_{a.original_name}.webp",
+                expires_in_seconds=900,
+            )
+            if a.thumbnail_key
+            else None
+        )
         media_previews.append({
             "id": a.id,
             "name": a.original_name,
             "mime_type": a.mime_type,
-            "thumbnail_url": a.thumbnail_url or a.download_url,
-            "download_url": a.download_url,
+            "thumbnail_url": thumbnail_url or download_url,
+            "download_url": download_url,
         })
 
     duration_seconds = None
     if space.completed_at and space.created_at:
-        duration_seconds = int((space.completed_at - space.created_at).total_seconds())
+        completed_utc = (
+            space.completed_at.replace(tzinfo=timezone.utc)
+            if space.completed_at.tzinfo is None
+            else space.completed_at.astimezone(timezone.utc)
+        )
+        created_utc = (
+            space.created_at.replace(tzinfo=timezone.utc)
+            if space.created_at.tzinfo is None
+            else space.created_at.astimezone(timezone.utc)
+        )
+        duration_seconds = int((completed_utc - created_utc).total_seconds())
 
     return SpaceSummaryDetailResponse(
         space_id=space.id,

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -140,6 +140,7 @@ async def create_wedding_function(
     db: AsyncSession = Depends(get_db),
 ) -> WeddingFunctionResponse:
     slug = (payload.slug or payload.name.lower().replace(" ", "-")).strip()
+    cover_asset_id = payload.cover_asset_id.strip() if payload.cover_asset_id and payload.cover_asset_id.strip() else None
     func_obj = WeddingFunction(
         space_id=space_id,
         name=payload.name.strip(),
@@ -152,7 +153,7 @@ async def create_wedding_function(
         venue_address=payload.venue_address,
         venue_map_url=payload.venue_map_url,
         dress_code=payload.dress_code,
-        cover_asset_id=payload.cover_asset_id,
+        cover_asset_id=cover_asset_id,
         order_index=payload.order_index,
     )
     db.add(func_obj)
@@ -274,6 +275,16 @@ async def delete_wedding_function(
     if not func_obj or func_obj.space_id != space_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wedding function not found.")
 
+    await db.execute(
+        update(Asset)
+        .where(Asset.space_id == space_id, Asset.function_id == function_id)
+        .values(function_id=None)
+    )
+    await db.execute(
+        update(WeddingWish)
+        .where(WeddingWish.space_id == space_id, WeddingWish.function_id == function_id)
+        .values(function_id=None)
+    )
     await db.delete(func_obj)
     await db.commit()
     return {"status": "deleted", "function_id": function_id}
@@ -386,13 +397,25 @@ async def create_wedding_wish(
     membership: Membership = Depends(get_active_membership),
     db: AsyncSession = Depends(get_db),
 ) -> WeddingWishResponse:
+    clean_function_id = payload.function_id.strip() if payload.function_id and payload.function_id.strip() else None
+    if clean_function_id:
+        fn_obj = await db.get(WeddingFunction, clean_function_id)
+        if not fn_obj or fn_obj.space_id != space_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wedding function not found.")
+
+    clean_media_asset_id = payload.media_asset_id.strip() if payload.media_asset_id and payload.media_asset_id.strip() else None
+    if clean_media_asset_id:
+        media_obj = await db.get(Asset, clean_media_asset_id)
+        if not media_obj or media_obj.space_id != space_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found.")
+
     wish = WeddingWish(
         space_id=space_id,
-        function_id=payload.function_id,
+        function_id=clean_function_id,
         author_id=membership.user_id,
         author_name=payload.author_name.strip(),
         message=payload.message.strip(),
-        media_asset_id=payload.media_asset_id,
+        media_asset_id=clean_media_asset_id,
         is_pinned=False,
         is_approved=True,
     )
@@ -639,7 +662,7 @@ def _generate_keepsake_html(
         c_slug = html.escape(c["slug"])
         filter_buttons_html.append(f'<button class="filter-btn" onclick="filterGallery(\'{c_slug}\', this)">{c_name}</button>')
     filter_buttons_html.append('<button class="filter-btn" onclick="filterGallery(\'general\', this)">General Moments</button>')
-    filter_buttons_html.append('<button class="filter-btn" onclick="filterGallery(\'guestbook\', this)">💌 Blessings ({len(wishes_info)})</button>')
+    filter_buttons_html.append(f'<button class="filter-btn" onclick="filterGallery(\'guestbook\', this)">💌 Blessings ({len(wishes_info)})</button>')
 
     # Build photo cards
     cards_html = []

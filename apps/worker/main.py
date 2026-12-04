@@ -19,10 +19,13 @@ async def run_worker() -> None:
     try:
         while True:
             await asyncio.sleep(60)
-            await cleanup_expired_sessions()
-            await cleanup_expired_invites()
-            await cleanup_expired_spaces()
-            await cleanup_orphaned_storage()
+            try:
+                await cleanup_expired_sessions()
+                await cleanup_expired_invites()
+                await cleanup_expired_spaces()
+                await cleanup_orphaned_storage()
+            except Exception as exc:
+                logger.exception(f"Unexpected error during background cleanup cycle: {exc}")
     except asyncio.CancelledError:
         logger.info("Worker shutdown requested.")
 

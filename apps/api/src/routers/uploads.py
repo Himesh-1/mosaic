@@ -1,5 +1,7 @@
+import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import select
@@ -13,6 +15,7 @@ from apps.api.src.models.asset import Asset
 from apps.api.src.models.membership import Membership
 from apps.api.src.models.space import Space
 from apps.api.src.models.user import User
+from apps.api.src.models.wedding import WeddingFunction
 from apps.api.src.schemas.activity import EventActorInfo
 from apps.api.src.schemas.asset import (
     AssetListResponse,
@@ -136,8 +139,29 @@ async def sign_upload(
     if not clean_name:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File name cannot be empty.")
 
+    # Sanitize storage key segment so filenames with '/', '\', or '..' never fail local storage checks
+    base_name = Path(clean_name.replace("\\", "/")).name
+    safe_key_name = re.sub(r"[^a-zA-Z0-9._-]", "_", base_name)
+    while ".." in safe_key_name:
+        safe_key_name = safe_key_name.replace("..", "_")
+    safe_key_name = safe_key_name.strip("._") or "upload"
+
+    clean_function_id = payload.function_id.strip() if payload.function_id and payload.function_id.strip() else None
+    if clean_function_id:
+        fn_obj = await db.get(WeddingFunction, clean_function_id)
+        if not fn_obj or fn_obj.space_id != space_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wedding function not found in this Space.")
+
     asset_id = str(uuid.uuid4())
-    storage_key = f"spaces/{space_id}/assets/{asset_id}/{clean_name}"
+    storage_key = f"spaces/{space_id}/assets/{asset_id}/{safe_key_name}"
+
+    resolved_author_name = payload.author_name
+    if not resolved_author_name:
+        if "user" in membership.__dict__ and membership.user:
+            resolved_author_name = membership.user.display_name
+        else:
+            uploader_user = await db.get(User, membership.user_id)
+            resolved_author_name = uploader_user.display_name if uploader_user else None
 
     asset = Asset(
         id=asset_id,
@@ -148,10 +172,10 @@ async def sign_upload(
         size_bytes=payload.size_bytes,
         storage_key=storage_key,
         status="pending_upload",
-        function_id=payload.function_id,
+        function_id=clean_function_id,
         caption=payload.caption,
         is_photographer=bool(payload.is_photographer or membership.role in ("photographer", "curator")),
-        author_name=payload.author_name or (membership.user.display_name if hasattr(membership, "user") and membership.user else None),
+        author_name=resolved_author_name,
     )
     db.add(asset)
 
@@ -216,8 +240,13 @@ async def complete_upload(
     asset.completed_at = now
     if payload.sha256_hash:
         asset.sha256_hash = payload.sha256_hash
-    if payload.function_id:
-        asset.function_id = payload.function_id
+    if payload.function_id is not None:
+        clean_fn = payload.function_id.strip() if payload.function_id.strip() else None
+        if clean_fn:
+            fn_obj = await db.get(WeddingFunction, clean_fn)
+            if not fn_obj or fn_obj.space_id != space_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wedding function not found in this Space.")
+        asset.function_id = clean_fn
     if payload.caption:
         asset.caption = payload.caption
     if payload.is_photographer is not None:

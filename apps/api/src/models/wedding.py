@@ -35,7 +35,7 @@ class WeddingFunction(Base):
 
     # Relationships
     space = relationship("Space")
-    assets = relationship("Asset", back_populates="wedding_function", foreign_keys="Asset.function_id", cascade="all")
+    assets = relationship("Asset", back_populates="wedding_function", foreign_keys="Asset.function_id", passive_deletes=True)
 
     __table_args__ = (
         Index("ix_wedding_functions_space_order", "space_id", "order_index"),

@@ -88,7 +88,7 @@ async def ensure_space_active(space_id: str, db: AsyncSession) -> None:
             )
 
 
-def build_artifact_response(artifact: Artifact, creator: User) -> ArtifactResponse:
+def build_artifact_response(artifact: Artifact, creator: Optional[User]) -> ArtifactResponse:
     return ArtifactResponse(
         id=artifact.id,
         space_id=artifact.space_id,
@@ -100,9 +100,9 @@ def build_artifact_response(artifact: Artifact, creator: User) -> ArtifactRespon
         created_at=artifact.created_at,
         updated_at=artifact.updated_at,
         creator=EventActorInfo(
-            id=creator.id,
-            display_name=creator.display_name,
-            avatar_asset_id=creator.avatar_asset_id,
+            id=creator.id if creator else artifact.created_by,
+            display_name=creator.display_name if creator else "Member",
+            avatar_asset_id=creator.avatar_asset_id if creator else None,
         ),
     )
 
@@ -165,19 +165,23 @@ async def create_message(
                     reference_id=payload.reply_to_id,
                 ))
 
-    # Handle Mentions
+    # Handle Mentions (validate mentioned user IDs exist before creating Notification FKs)
     if payload.mentions:
+        mention_candidates = [m for m in set(payload.mentions) if m and m != membership.user_id]
         content["mentions"] = payload.mentions
-        for m_uid in set(payload.mentions):
-            if m_uid != membership.user_id:
-                db.add(Notification(
-                    user_id=m_uid,
-                    space_id=space_id,
-                    actor_id=membership.user_id,
-                    type="mention",
-                    title=f"{creator.display_name} mentioned you",
-                    body=payload.text[:150],
-                ))
+        if mention_candidates:
+            valid_res = await db.execute(select(User.id).where(User.id.in_(mention_candidates)))
+            valid_mention_ids = {row[0] for row in valid_res.all()}
+            for m_uid in mention_candidates:
+                if m_uid in valid_mention_ids:
+                    db.add(Notification(
+                        user_id=m_uid,
+                        space_id=space_id,
+                        actor_id=membership.user_id,
+                        type="mention",
+                        title=f"{creator.display_name} mentioned you",
+                        body=payload.text[:150],
+                    ))
 
     artifact = Artifact(
         space_id=space_id,

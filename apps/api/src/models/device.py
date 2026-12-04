@@ -29,4 +29,4 @@ class Device(Base):
 
     # Relationships
     user = relationship("User", back_populates="devices")
-    sessions = relationship("DeviceSession", back_populates="device", cascade="all, delete-orphan")
+    sessions = relationship("DeviceSession", back_populates="device", passive_deletes=True)

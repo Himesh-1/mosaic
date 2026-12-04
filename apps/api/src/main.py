@@ -19,9 +19,14 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    logger.info("Initializing database tables...")
+    from sqlalchemy import text
+    logger.info("Initializing database connection...")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        # SQLite local dev initializes via metadata; PostgreSQL production relies on Alembic migrations
+        if conn.dialect.name == "sqlite":
+            await conn.run_sync(Base.metadata.create_all)
+        else:
+            await conn.execute(text("SELECT 1"))
         # Check SQLite table columns and add missing columns safely (PostgreSQL uses Alembic)
         if conn.dialect.name == "sqlite":
             try:
@@ -288,11 +293,10 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimiterMiddleware, max_requests=60, window_seconds=60)
 
 # CORS configuration
-origins = [
-    settings.APP_ORIGIN,
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-]
+origins = list(dict.fromkeys(
+    [o.strip().rstrip("/") for o in settings.APP_ORIGIN.split(",") if o.strip()]
+    + ["http://localhost:3000", "http://127.0.0.1:3000"]
+))
 
 app.add_middleware(
     CORSMiddleware,
@@ -402,6 +406,24 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
                 "code": "validation_error",
                 "message": "Invalid request payload.",
                 "details": jsonable_encoder(exc.errors()),
+                "request_id": request_id,
+            }
+        },
+        headers={"X-Request-Id": request_id} if request_id else {},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", None)
+    logger.exception("Unhandled exception on %s %s (request_id=%s)", request.method, request.url.path, request_id)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": {
+                "code": "internal_server_error",
+                "message": "An unexpected internal error occurred.",
+                "details": None,
                 "request_id": request_id,
             }
         },

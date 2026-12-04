@@ -45,6 +45,7 @@ from apps.api.src.schemas.event import (
     UpdateScheduleItemRequest,
 )
 from apps.api.src.services.activity import build_event_envelope, connection_manager, record_activity_event
+from apps.api.src.services.storage import storage_service
 from apps.api.src.services.idempotency import (
     check_idempotency,
     compute_request_fingerprint,
@@ -1668,17 +1669,30 @@ async def get_event_recap(
     assets_res = await db.execute(asset_stmt)
     all_assets = assets_res.scalars().all()
     total_media_count = len(all_assets)
-    media_previews = [
-        {
+    media_previews = []
+    for a in all_assets[:12]:
+        download_url = storage_service.generate_presigned_download_url(
+            storage_key=a.storage_key,
+            original_name=a.original_name,
+            expires_in_seconds=900,
+        )
+        thumbnail_url = (
+            storage_service.generate_presigned_download_url(
+                storage_key=a.thumbnail_key,
+                original_name=f"thumb_{a.original_name}.webp",
+                expires_in_seconds=900,
+            )
+            if a.thumbnail_key
+            else None
+        )
+        media_previews.append({
             "id": a.id,
             "original_name": a.original_name,
             "mime_type": a.mime_type,
-            "thumbnail_url": a.thumbnail_url or a.download_url,
-            "download_url": a.download_url,
+            "thumbnail_url": thumbnail_url or download_url,
+            "download_url": download_url,
             "size_bytes": a.size_bytes,
-        }
-        for a in all_assets[:12]
-    ]
+        })
 
     return EventRecapResponse(
         space_id=space.id,

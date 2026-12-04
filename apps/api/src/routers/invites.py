@@ -19,6 +19,7 @@ from apps.api.src.models.space import Space
 from apps.api.src.models.user import User
 from apps.api.src.schemas.invite import InvitePreviewResponse, JoinSpaceRequest
 from apps.api.src.schemas.space import SpaceResponse
+from apps.api.src.routers.spaces import build_space_response
 from apps.api.src.services.activity import build_event_envelope, connection_manager, record_activity_event
 
 router = APIRouter(prefix="/invites", tags=["Invites"])
@@ -76,7 +77,7 @@ async def preview_invite(
         space_template=invite.space.template,
         cover_color=invite.space.cover_color,
         description=invite.space.description,
-        host_display_name=invite.space.creator.display_name,
+        host_display_name=invite.space.creator.display_name if invite.space.creator else "Host",
         starts_at=invite.space.starts_at,
         ends_at=invite.space.ends_at,
         member_count=member_count,
@@ -127,6 +128,7 @@ async def join_space(
 
     # Determine user context (existing session or new guest)
     user: User
+    created_session_token: Optional[str] = None
     if session_user:
         _, user = session_user
     else:
@@ -147,6 +149,7 @@ async def join_space(
         await db.flush()
 
         session_token = generate_session_token()
+        created_session_token = session_token
         expires_at = now + timedelta(seconds=settings.SESSION_MAX_AGE_SECONDS)
         device_session = DeviceSession(
             user_id=user.id,
@@ -244,20 +247,6 @@ async def join_space(
     count_res = await db.execute(count_stmt)
     count = count_res.scalar_one()
 
-    return SpaceResponse(
-        id=invite.space.id,
-        slug=invite.space.slug,
-        title=invite.space.title,
-        description=invite.space.description,
-        template=invite.space.template,
-        cover_asset_id=invite.space.cover_asset_id,
-        cover_color=invite.space.cover_color,
-        status=invite.space.status,
-        created_by=invite.space.created_by,
-        starts_at=invite.space.starts_at,
-        ends_at=invite.space.ends_at,
-        created_at=invite.space.created_at,
-        completed_at=invite.space.completed_at,
-        current_role=role,
-        member_count=count,
-    )
+    space_resp = build_space_response(invite.space, role, count)
+    space_resp.session_token = created_session_token
+    return space_resp

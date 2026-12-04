@@ -4,7 +4,7 @@ import sys
 from logging.config import fileConfig
 from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config
+from sqlalchemy.ext.asyncio import create_async_engine
 from alembic import context
 
 # Add repository root to path
@@ -28,13 +28,12 @@ if os.environ.get("USE_SQLITE", "false").lower() == "true":
 else:
     db_url = normalize_async_database_url(db_url)
 
-config.set_main_option("sqlalchemy.url", db_url)
+config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:
-    url = config.get_main_option("sqlalchemy.url")
     context.configure(
-        url=url,
+        url=db_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -67,10 +66,7 @@ def _ensure_postgres_alembic_version_column(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = db_url
-
-    engine_args: dict = {"prefix": "sqlalchemy.", "poolclass": pool.NullPool}
+    engine_args: dict = {"poolclass": pool.NullPool}
     if "sqlite" not in db_url:
         # Disable asyncpg & SQLAlchemy prepared statement caches for PgBouncer / Neon pooler
         engine_args["connect_args"] = {
@@ -78,7 +74,7 @@ async def run_async_migrations() -> None:
             "prepared_statement_cache_size": 0,
         }
 
-    connectable = async_engine_from_config(configuration, **engine_args)
+    connectable = create_async_engine(db_url, **engine_args)
 
     # Run alembic_version DDL in its own committed transaction before opening the migration connection
     async with connectable.begin() as ddl_conn:

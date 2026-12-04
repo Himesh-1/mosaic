@@ -23,3 +23,7 @@ class Follow(Base):
 
     follower = relationship("User", foreign_keys=[follower_id], backref="following_relations")
     following = relationship("User", foreign_keys=[following_id], backref="follower_relations")
+
+    __table_args__ = (
+        Index("ix_follows_following_status", "following_id", "status"),
+    )

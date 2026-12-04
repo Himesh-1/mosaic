@@ -15,7 +15,7 @@ import {
   GuestJoinRequest,
   UpdateProfileRequest,
 } from "@mosaic/contracts";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 
 import { getOrCreateDeviceId } from "../lib/offline/outbox";
 import { outboxRepo } from "../lib/offline/repositories/outbox-repo";
@@ -82,10 +82,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSession(data.session);
       saveToken(data.session);
       syncDeviceRegistration();
-    } catch {
-      setUser(null);
-      setSession(null);
-      removeToken();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setUser(null);
+        setSession(null);
+        removeToken();
+      }
     } finally {
       setIsLoading(false);
     }

@@ -71,35 +71,46 @@ async def get_session_and_user(
     mosaic_session: Optional[str] = Cookie(None, alias=settings.SESSION_COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ) -> Optional[Tuple[DeviceSession, User]]:
-    token = mosaic_session
-    # Fallback check from Authorization header for test clients / development
-    if not token:
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header[7:]
+    candidates = []
+    if mosaic_session and mosaic_session.strip():
+        candidates.append(mosaic_session.strip())
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        bearer_token = auth_header[7:].strip()
+        if bearer_token and bearer_token not in candidates:
+            candidates.append(bearer_token)
 
-    if not token:
+    if not candidates:
         return None
 
     now = datetime.now(timezone.utc)
-    stmt = (
-        select(DeviceSession)
-        .options(selectinload(DeviceSession.user))
-        .where(
-            DeviceSession.session_token == token,
-            DeviceSession.revoked_at.is_(None),
-            DeviceSession.expires_at > now,
+    device_session: Optional[DeviceSession] = None
+    for token in candidates:
+        stmt = (
+            select(DeviceSession)
+            .options(selectinload(DeviceSession.user))
+            .where(
+                DeviceSession.session_token == token,
+                DeviceSession.revoked_at.is_(None),
+                DeviceSession.expires_at > now,
+            )
         )
-    )
-    result = await db.execute(stmt)
-    device_session = result.scalars().first()
+        result = await db.execute(stmt)
+        found = result.scalars().first()
+        if found and found.user:
+            device_session = found
+            break
 
     if not device_session or not device_session.user:
         return None
 
-    # Update last_seen_at
-    device_session.last_seen_at = now
-    await db.commit()
+    # Throttle last_seen_at writes to avoid per-GET row lock contention on PostgreSQL
+    last_seen = device_session.last_seen_at
+    if last_seen is not None and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    if last_seen is None or (now - last_seen).total_seconds() >= 60:
+        device_session.last_seen_at = now
+        await db.commit()
 
     return device_session, device_session.user
 

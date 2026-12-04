@@ -26,54 +26,61 @@ router = APIRouter(tags=["Realtime"])
 
 
 async def authenticate_websocket(websocket: WebSocket) -> Optional[Tuple[DeviceSession, User]]:
-    # 1. Try from cookie
-    session_token = websocket.cookies.get(settings.SESSION_COOKIE_NAME)
+    candidates = []
+    cookie_tok = websocket.cookies.get(settings.SESSION_COOKIE_NAME)
+    if cookie_tok:
+        candidates.append(cookie_tok.strip().strip('"').strip("'"))
+    query_tok = websocket.query_params.get("token")
+    if query_tok:
+        clean_q = query_tok.strip().strip('"').strip("'")
+        if clean_q and clean_q not in candidates:
+            candidates.append(clean_q)
+    auth_hdr = websocket.headers.get("authorization")
+    if auth_hdr and auth_hdr.startswith("Bearer "):
+        clean_b = auth_hdr[7:].strip().strip('"').strip("'")
+        if clean_b and clean_b not in candidates:
+            candidates.append(clean_b)
 
-    # 2. Try from query parameter ?token=
-    if not session_token:
-        session_token = websocket.query_params.get("token")
-
-    # 3. Try from Authorization header
-    if not session_token:
-        auth_hdr = websocket.headers.get("authorization")
-        if auth_hdr and auth_hdr.startswith("Bearer "):
-            session_token = auth_hdr[7:]
-
-    if not session_token:
+    candidates = [c for c in candidates if c]
+    if not candidates:
         logger.warning(
             f"WebSocket authentication rejected: no token provided. "
             f"Cookies: {list(websocket.cookies.keys())}, Query params: {list(websocket.query_params.keys())}"
         )
         return None
 
-    clean_token = session_token.strip().strip('"').strip("'")
-
     now = datetime.now(timezone.utc)
     async with db_module.AsyncSessionLocal() as db:
-        stmt = (
-            select(DeviceSession)
-            .options(selectinload(DeviceSession.user))
-            .where(
-                (DeviceSession.session_token == clean_token) | (DeviceSession.id == clean_token),
-                DeviceSession.revoked_at.is_(None),
+        for clean_token in candidates:
+            stmt = (
+                select(DeviceSession)
+                .options(selectinload(DeviceSession.user))
+                .where(
+                    (DeviceSession.session_token == clean_token) | (DeviceSession.id == clean_token),
+                    DeviceSession.revoked_at.is_(None),
+                )
             )
+            result = await db.execute(stmt)
+            device_session = result.scalars().first()
+            if not device_session or not device_session.user:
+                continue
+
+            exp = device_session.expires_at if device_session.expires_at.tzinfo else device_session.expires_at.replace(tzinfo=timezone.utc)
+            if exp <= now:
+                continue
+
+            last_seen = device_session.last_seen_at
+            if last_seen is not None and last_seen.tzinfo is None:
+                last_seen = last_seen.replace(tzinfo=timezone.utc)
+            if last_seen is None or (now - last_seen).total_seconds() >= 60:
+                device_session.last_seen_at = now
+                await db.commit()
+            return device_session, device_session.user
+
+        logger.warning(
+            f"WebSocket authentication rejected: no active session found for token prefix '{candidates[0][:8]}...'"
         )
-        result = await db.execute(stmt)
-        device_session = result.scalars().first()
-
-        if not device_session or not device_session.user:
-            logger.warning(f"WebSocket authentication rejected: no active session found for token prefix '{clean_token[:8]}...'")
-            return None
-
-        exp = device_session.expires_at if device_session.expires_at.tzinfo else device_session.expires_at.replace(tzinfo=timezone.utc)
-        if exp <= now:
-            logger.warning(f"WebSocket authentication rejected: session expired at {exp}")
-            return None
-
-        # Update last seen
-        device_session.last_seen_at = now
-        await db.commit()
-        return device_session, device_session.user
+        return None
 
 
 @router.websocket("/realtime")
@@ -84,12 +91,15 @@ async def websocket_realtime_endpoint(
 
     session_user = await authenticate_websocket(websocket)
     if not session_user:
-        await websocket.send_json({
-            "type": "error",
-            "code": "unauthorized",
-            "message": "Authentication required. Provide valid session cookie or ?token= parameter.",
-        })
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "code": "unauthorized",
+                "message": "Authentication required. Provide valid session cookie or ?token= parameter.",
+            })
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except Exception:
+            pass
         return
 
     device_session, user = session_user
@@ -97,23 +107,24 @@ async def websocket_realtime_endpoint(
     connection_manager.register(websocket, device_session.id, user.id)
     logger.info(f"WebSocket connected: user {user.id} ({user.display_name})")
 
-    # Send Welcome
-    await websocket.send_json({
-        "type": "welcome",
-        "session_id": device_session.id,
-        "user_id": user.id,
-        "server_time": datetime.now(timezone.utc).isoformat(),
-    })
-
     subscribed_spaces = set()
     subscribed_space_types: dict[str, str] = {}
 
     try:
+        # Send Welcome inside try/finally so rapid disconnects always unregister the socket
+        await websocket.send_json({
+            "type": "welcome",
+            "session_id": device_session.id,
+            "user_id": user.id,
+            "server_time": datetime.now(timezone.utc).isoformat(),
+        })
         while True:
             raw_text = await websocket.receive_text()
             try:
                 msg = json.loads(raw_text)
             except Exception:
+                continue
+            if not isinstance(msg, dict):
                 continue
 
             msg_type = msg.get("type")
@@ -146,14 +157,19 @@ async def websocket_realtime_endpoint(
                             space_type = space_entity.space_type
 
                         if after_sequence is not None:
+                            try:
+                                after_seq = max(0, int(after_sequence))
+                            except (TypeError, ValueError):
+                                after_seq = 0
                             ev_stmt = (
                                 select(ActivityEvent)
                                 .options(selectinload(ActivityEvent.actor))
                                 .where(
                                     ActivityEvent.space_id == space_id,
-                                    ActivityEvent.sequence > after_sequence,
+                                    ActivityEvent.sequence > after_seq,
                                 )
                                 .order_by(ActivityEvent.sequence.asc())
+                                .limit(500)
                             )
                             ev_res = await db.execute(ev_stmt)
                             missed_events = ev_res.scalars().all()
@@ -188,8 +204,9 @@ async def websocket_realtime_endpoint(
 
                 # Deliver missed events
                 for ev in missed_events:
-                    envelope = build_event_envelope(ev, ev.actor)
-                    await websocket.send_json(envelope)
+                    if ev.actor:
+                        envelope = build_event_envelope(ev, ev.actor)
+                        await websocket.send_json(envelope)
 
                 # Broadcast presence event with tiered logic to other members in the space
                 await connection_manager.broadcast_tiered_presence(
@@ -490,5 +507,5 @@ async def websocket_realtime_endpoint(
                     event_type="presence.leave",
                     space_type=s_type,
                 )
-            except (Exception, asyncio.CancelledError, BaseException):
+            except (Exception, asyncio.CancelledError):
                 pass

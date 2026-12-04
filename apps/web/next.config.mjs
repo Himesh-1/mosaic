@@ -1,5 +1,8 @@
 /** @type {import('next').NextConfig} */
-const apiOrigin = process.env.API_ORIGIN || "http://localhost:8000";
+const apiOrigin = (process.env.API_ORIGIN || "http://localhost:8000").replace(
+  /\/+$/,
+  "",
+);
 
 const nextConfig = {
   reactStrictMode: true,

@@ -10,7 +10,15 @@ from apps.api.src.models.asset import Asset
 
 logger = logging.getLogger("mosaic.worker.cleanup")
 
-LOCAL_STORAGE_DIR = Path(__file__).resolve().parents[4] / ".storage"
+def _get_local_storage_dir() -> Path:
+    curr = Path(__file__).resolve()
+    for parent in curr.parents:
+        if (parent / "package.json").exists() or (parent / "pyproject.toml").exists():
+            return parent / ".storage"
+    return curr.parents[3] / ".storage"
+
+
+LOCAL_STORAGE_DIR = _get_local_storage_dir()
 
 
 async def cleanup_expired_sessions() -> int:
