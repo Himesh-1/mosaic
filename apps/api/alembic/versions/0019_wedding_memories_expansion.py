@@ -54,9 +54,9 @@ def upgrade() -> None:
         if "caption" not in asset_cols:
             batch_op.add_column(sa.Column("caption", sa.String(500), nullable=True))
         if "is_photographer" not in asset_cols:
-            batch_op.add_column(sa.Column("is_photographer", sa.Boolean(), server_default=sa.text("0"), nullable=False))
+            batch_op.add_column(sa.Column("is_photographer", sa.Boolean(), server_default=sa.false(), nullable=False))
         if "is_approved_for_wall" not in asset_cols:
-            batch_op.add_column(sa.Column("is_approved_for_wall", sa.Boolean(), server_default=sa.text("1"), nullable=False))
+            batch_op.add_column(sa.Column("is_approved_for_wall", sa.Boolean(), server_default=sa.true(), nullable=False))
             batch_op.create_index("ix_assets_space_wall", ["space_id", "is_approved_for_wall", "created_at"])
         if "author_name" not in asset_cols:
             batch_op.add_column(sa.Column("author_name", sa.String(100), nullable=True))
@@ -74,8 +74,8 @@ def upgrade() -> None:
             sa.Column("author_name", sa.String(100), nullable=False),
             sa.Column("message", sa.Text(), nullable=False),
             sa.Column("media_asset_id", sa.String(36), sa.ForeignKey("assets.id", ondelete="SET NULL"), nullable=True),
-            sa.Column("is_pinned", sa.Boolean(), server_default=sa.text("0"), nullable=False),
-            sa.Column("is_approved", sa.Boolean(), server_default=sa.text("1"), nullable=False),
+            sa.Column("is_pinned", sa.Boolean(), server_default=sa.false(), nullable=False),
+            sa.Column("is_approved", sa.Boolean(), server_default=sa.true(), nullable=False),
             sa.Column("reactions", sa.JSON(), nullable=True),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         )
