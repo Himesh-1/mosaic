@@ -22,7 +22,7 @@ class StorageService:
             parsed = urllib.parse.urlparse(settings.OBJECT_STORAGE_ENDPOINT)
             host = parsed.hostname or "localhost"
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            with socket.create_connection((host, port), timeout=0.3):
+            with socket.create_connection((host, port), timeout=2.5):
                 return True
         except Exception:
             return False
