@@ -1,14 +1,24 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+} from "react";
 import {
   UserProfile,
   DeviceSessionInfo,
   LoginRequest,
   RegisterRequest,
   GuestJoinRequest,
+  UpdateProfileRequest,
 } from "@mosaic/contracts";
 import { api } from "../lib/api";
+
+import { getOrCreateDeviceId } from "../lib/offline/outbox";
+import { outboxRepo } from "../lib/offline/repositories/outbox-repo";
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -17,6 +27,7 @@ interface AuthContextType {
   login: (payload: LoginRequest) => Promise<void>;
   register: (payload: RegisterRequest) => Promise<void>;
   guestLogin: (payload: GuestJoinRequest) => Promise<void>;
+  updateProfile: (payload: UpdateProfileRequest) => Promise<UserProfile>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -57,12 +68,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const fetchCurrentUser = async () => {
+  const syncDeviceRegistration = () => {
+    if (typeof window !== "undefined") {
+      const deviceId = getOrCreateDeviceId();
+      api.registerDevice({ device_id: deviceId }).catch(() => {});
+    }
+  };
+
+  const fetchCurrentUser = useCallback(async () => {
     try {
       const data = await api.getMe();
       setUser(data.user);
       setSession(data.session);
       saveToken(data.session);
+      syncDeviceRegistration();
     } catch {
       setUser(null);
       setSession(null);
@@ -70,34 +89,63 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchCurrentUser();
-  }, []);
+  }, [fetchCurrentUser]);
 
   const login = async (payload: LoginRequest) => {
-    const data = await api.login(payload);
+    const deviceId = getOrCreateDeviceId();
+    const data = await api.login({
+      ...payload,
+      device_id: payload.device_id || deviceId,
+    });
     setUser(data.user);
     setSession(data.session);
     saveToken(data.session);
+    syncDeviceRegistration();
   };
 
   const register = async (payload: RegisterRequest) => {
-    const data = await api.register(payload);
+    const deviceId = getOrCreateDeviceId();
+    const data = await api.register({
+      ...payload,
+      device_id: payload.device_id || deviceId,
+    });
     setUser(data.user);
     setSession(data.session);
     saveToken(data.session);
+    syncDeviceRegistration();
   };
 
   const guestLogin = async (payload: GuestJoinRequest) => {
-    const data = await api.guestLogin(payload);
+    const deviceId = getOrCreateDeviceId();
+    const data = await api.guestLogin({
+      ...payload,
+      device_id: payload.device_id || deviceId,
+    });
     setUser(data.user);
     setSession(data.session);
     saveToken(data.session);
+    syncDeviceRegistration();
+  };
+
+  const updateProfile = async (payload: UpdateProfileRequest) => {
+    const updated = await api.updateProfile(payload);
+    setUser(updated);
+    return updated;
   };
 
   const logout = async () => {
+    try {
+      const pending = await outboxRepo.getAllPending();
+      if (pending && pending.length > 0) {
+        console.warn(
+          `Logging out while ${pending.length} operations remain unsynced in local outbox.`,
+        );
+      }
+    } catch {}
     await api.logout();
     setUser(null);
     setSession(null);
@@ -113,6 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         register,
         guestLogin,
+        updateProfile,
         logout,
         refresh: fetchCurrentUser,
       }}

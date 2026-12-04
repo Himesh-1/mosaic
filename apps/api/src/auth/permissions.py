@@ -44,3 +44,17 @@ async def get_host_membership(
             detail="Host permissions required for this action.",
         )
     return membership
+
+
+async def get_host_or_curator_membership(
+    space_id: str,
+    current: Tuple[DeviceSession, User] = Depends(get_current_user_and_session),
+    db: AsyncSession = Depends(get_db),
+) -> Membership:
+    membership = await get_active_membership(space_id, current, db)
+    if membership.role not in ("host", "curator"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Host or Curator permissions required for this action.",
+        )
+    return membership

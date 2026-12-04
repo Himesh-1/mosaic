@@ -1,43 +1,16 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import {
-  ArrowLeft,
-  Share2,
-  Users,
-  MessageSquare,
-  Image as ImageIcon,
-  CheckCircle2,
-  Sparkles,
-  QrCode,
-  UserX,
-  Clock,
-  Shield,
-  Activity,
-  Plus,
-  Send,
-  Vote,
-  CheckSquare,
-  Square,
-  UploadCloud,
-  File,
-  ExternalLink,
-  Wifi,
-  Lock,
-  Download,
-  Settings,
-  RefreshCw,
-} from "lucide-react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { Sparkles, ArrowLeft } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../../context/AuthContext";
 import { api } from "../../../lib/api";
 import { useSpaceRealtime } from "../../../hooks/useSpaceRealtime";
 import { Button } from "../../../components/Button";
 import { Card } from "../../../components/Card";
-import { Avatar } from "../../../components/Avatar";
-import { StatusChip } from "../../../components/StatusChip";
+import { AuthModal } from "../../../components/AuthModal";
 import { InviteModal } from "../../../components/InviteModal";
 import { CreatePollModal } from "../../../components/CreatePollModal";
 import { CreateChecklistModal } from "../../../components/CreateChecklistModal";
@@ -48,18 +21,90 @@ import { IncomingTransferModal } from "../../../components/IncomingTransferModal
 import { SpaceSummaryModal } from "../../../components/SpaceSummaryModal";
 import { CompleteSpaceModal } from "../../../components/CompleteSpaceModal";
 import { DiagnosticsModal } from "../../../components/DiagnosticsModal";
+import { SpaceOnboardingTour } from "../../../components/SpaceOnboardingTour";
+import { DoorCheckInModal } from "../../../components/DoorCheckInModal";
+import { AutoDestructModal } from "../../../components/AutoDestructModal";
+import { GhostModeModal } from "../../../components/GhostModeModal";
+import { CreateSecretSantaModal } from "../../../components/CreateSecretSantaModal";
+import { RendezvousRadar } from "../../../components/radar/RendezvousRadar";
+import { NfcPairingModal } from "../../../components/nfc/NfcPairingModal";
+import { SpaceCheatSheet } from "../../../components/SpaceCheatSheet";
+import { DemoBanner } from "../../../components/DemoBanner";
+import { ConflictBanner } from "../../../components/ConflictBanner";
+import { ManageModulesModal } from "../../../components/ManageModulesModal";
 import {
-  ArtifactResponse,
+  DEMO_SPACE,
+  DEMO_MEMBERS,
+  DEMO_ARTIFACTS,
+  DEMO_MESSAGES,
+  DEMO_EVENTS,
+  DEMO_ASSETS,
+} from "../../../lib/demoData";
+import {
+  SpaceHeader,
+  SpaceNavigation,
+  CompletedSpaceBanner,
+  SpaceSettingsModal,
+  CreateAnnouncementModal,
+  ActivityTab,
+  ChatTab,
+  GalleryTab,
+  OrganizeTab,
+  PeopleTab,
+  EventOSTab,
+  EVENT_OS_SECTIONS,
+  IntelligenceTab,
+  GamesTab,
+  OrchestraTab,
+  SpaceDashboard,
+  QATab,
+  BillSplitTab,
+  FocusRoomTab,
+  TriviaTab,
+  ProjectExpoTab,
+  FoodRunTab,
+  SponsorHubTab,
+  LiveChat,
+  TeamFormationTab,
+  GuestbookTab,
+} from "./components";
+import { ConfettiCanvas } from "../../../components/ConfettiCanvas";
+
+import type { TabId } from "./components/SpaceNavigation";
+import type { EventOSSection } from "./components/EventOSTab";
+import type {
   AssetResponse,
   DirectTransferResponse,
+  MemberProfile,
+  ArtifactResponse,
 } from "@mosaic/contracts";
 import {
   WebRTCTransferSender,
   WebRTCTransferReceiver,
   TransferProgress,
 } from "../../../lib/webrtc";
+import { spacesRepo } from "../../../lib/offline/repositories/spaces-repo";
+import { artifactsRepo } from "../../../lib/offline/repositories/artifacts-repo";
+import { outboxManager } from "../../../lib/offline/outbox";
+import { connectivityMonitor } from "../../../lib/offline/connectivity";
+import { syncEngine } from "../../../lib/offline/sync-engine";
+import { PartyMeshManager } from "../../../lib/partymesh/mesh-manager";
+import { PocketLANManager } from "../../../lib/pocketlan/pocketlan-manager";
+import { SwarmDropEngine } from "../../../lib/swarmdrop/swarmdrop-engine";
+import type { PartyMeshPeerDiagnostics, SwarmDropProgress } from "@mosaic/contracts";
 
-type TabId = "home" | "chat" | "gallery" | "organize" | "people";
+const SPACE_TAB_IDS: TabId[] = [
+  "home", "event", "qa", "expo", "foodrun", "trivia", "bills", "focus",
+  "games", "orchestra", "intelligence", "chat", "gallery", "guestbook", "organize", "people", "sponsors", "teams",
+];
+
+function isSpaceTab(value: string | null): value is TabId {
+  return value !== null && SPACE_TAB_IDS.includes(value as TabId);
+}
+
+function isEventOSSection(value: string | null): value is EventOSSection {
+  return value !== null && EVENT_OS_SECTIONS.includes(value as EventOSSection);
+}
 
 export default function SpaceDetailPage() {
   const params = useParams();
@@ -67,9 +112,82 @@ export default function SpaceDetailPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const spaceId = params?.id as string;
+  const isDemo = spaceId === "demo";
   const { user } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<TabId>("home");
+  const requestedTab = searchParams?.get("tab") ?? null;
+  const activeTab: TabId = isSpaceTab(requestedTab) ? requestedTab : "home";
+  const requestedEventSection = searchParams?.get("event_section") ?? null;
+  const activeEventSection: EventOSSection = isEventOSSection(
+    requestedEventSection,
+  )
+    ? requestedEventSection
+    : "overview";
+  const [hasVisitedEventOS, setHasVisitedEventOS] = useState(
+    activeTab === "event",
+  );
+  const eventOSSpaceIdRef = useRef(spaceId);
+
+  useEffect(() => {
+    if (activeTab === "event") setHasVisitedEventOS(true);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (eventOSSpaceIdRef.current === spaceId) return;
+    eventOSSpaceIdRef.current = spaceId;
+    setHasVisitedEventOS(activeTab === "event");
+  }, [activeTab, spaceId]);
+
+  const navigateToTab = (tab: TabId) => {
+    const nextParams = new URLSearchParams(searchParams?.toString() || "");
+    if (tab === "home") nextParams.delete("tab");
+    else nextParams.set("tab", tab);
+    const query = nextParams.toString();
+    router.push(
+      `/spaces/${encodeURIComponent(spaceId)}${query ? `?${query}` : ""}`,
+      {
+        scroll: false,
+      },
+    );
+  };
+
+  useEffect(() => {
+    const rawTab = searchParams?.get("tab");
+    const rawEventSection = searchParams?.get("event_section");
+    const hasInvalidTab = rawTab !== null && !isSpaceTab(rawTab);
+    const hasInvalidEventSection =
+      rawEventSection !== null && !isEventOSSection(rawEventSection);
+    if (!hasInvalidTab && !hasInvalidEventSection) return;
+    const nextParams = new URLSearchParams(searchParams?.toString() || "");
+    if (hasInvalidTab) nextParams.delete("tab");
+    if (hasInvalidEventSection) nextParams.delete("event_section");
+    const query = nextParams.toString();
+    router.replace(
+      `/spaces/${encodeURIComponent(spaceId)}${query ? `?${query}` : ""}`,
+      {
+        scroll: false,
+      },
+    );
+  }, [router, searchParams, spaceId]);
+
+  const navigateToEventSection = (section: EventOSSection) => {
+    if (section === activeEventSection && activeTab === "event") return;
+    const nextParams = new URLSearchParams(searchParams?.toString() || "");
+    nextParams.set("tab", "event");
+    if (section === "overview") nextParams.delete("event_section");
+    else nextParams.set("event_section", section);
+    const query = nextParams.toString();
+    router.push(
+      `/spaces/${encodeURIComponent(spaceId)}${query ? `?${query}` : ""}`,
+      {
+        scroll: false,
+      },
+    );
+  };
+  const [demoArtifacts, setDemoArtifacts] =
+    useState<ArtifactResponse[]>(DEMO_ARTIFACTS);
+  const [demoMessages, setDemoMessages] =
+    useState<ArtifactResponse[]>(DEMO_MESSAGES);
   const [isInviteOpen, setIsInviteOpen] = useState(false);
   const [isPollModalOpen, setIsPollModalOpen] = useState(false);
   const [isChecklistModalOpen, setIsChecklistModalOpen] = useState(false);
@@ -78,8 +196,52 @@ export default function SpaceDetailPage() {
   const [isSummaryOpen, setIsSummaryOpen] = useState(false);
   const [isCompleteModalOpen, setIsCompleteModalOpen] = useState(false);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isDoorCheckInOpen, setIsDoorCheckInOpen] = useState(false);
+  const [isManageModulesOpen, setIsManageModulesOpen] = useState(false);
+  const [isAnnouncementModalOpen, setIsAnnouncementModalOpen] = useState(false);
+  const [isTourOpen, setIsTourOpen] = useState(false);
+  const [isAutoDestructOpen, setIsAutoDestructOpen] = useState(false);
+  const [isGhostModeOpen, setIsGhostModeOpen] = useState(false);
+  const [isRadarOpen, setIsRadarOpen] = useState(false);
+  const [isNfcOpen, setIsNfcOpen] = useState(false);
+  const [isSecretSantaModalOpen, setIsSecretSantaModalOpen] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [isJoiningSpace, setIsJoiningSpace] = useState(false);
+  const [ghostAlias, setGhostAlias] = useState<string | null>(null);
   const [selectedAssetForPreview, setSelectedAssetForPreview] =
     useState<AssetResponse | null>(null);
+
+  const handleJoinPublicSpace = async () => {
+    if (!user || user.is_guest) {
+      setIsAuthOpen(true);
+      return;
+    }
+    setIsJoiningSpace(true);
+    try {
+      await api.joinPublicSpace(spaceId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["space", spaceId] }),
+        queryClient.invalidateQueries({ queryKey: ["space-members", spaceId] }),
+      ]);
+    } catch (err) {
+      console.error("Failed to join public event space:", err);
+    } finally {
+      setIsJoiningSpace(false);
+    }
+  };
+
+  const getEventCountdown = (startsAt?: string | null): string => {
+    if (!startsAt) return "a few days";
+    const diffMs = new Date(startsAt).getTime() - Date.now();
+    if (diffMs <= 0) return "soon";
+    const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+    const diffDays = Math.floor(diffHours / 24);
+    if (diffDays > 0) return `${diffDays} day${diffDays === 1 ? "" : "s"}`;
+    if (diffHours > 0) return `${diffHours} hour${diffHours === 1 ? "" : "s"}`;
+    const diffMinutes = Math.max(1, Math.floor(diffMs / (1000 * 60)));
+    return `${diffMinutes} minute${diffMinutes === 1 ? "" : "s"}`;
+  };
 
   // WebRTC Incoming & Outgoing Transfer state
   const [incomingTransfer, setIncomingTransfer] =
@@ -89,65 +251,254 @@ export default function SpaceDetailPage() {
   const [receivedBlobUrl, setReceivedBlobUrl] = useState<string | null>(null);
   const activeSenderRef = useRef<WebRTCTransferSender | null>(null);
   const activeReceiverRef = useRef<WebRTCTransferReceiver | null>(null);
-
-  // Chat message input
-  const [messageInput, setMessageInput] = useState("");
-  const [isSendingMessage, setIsSendingMessage] = useState(false);
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
-  // Check if just created to auto-open invite sheet
+  // PartyMesh, PocketLAN, and SwarmDrop state & refs
+  const [peerDiagnostics, setPeerDiagnostics] = useState<
+    PartyMeshPeerDiagnostics[]
+  >([]);
+  const [swarmDropProgress, setSwarmDropProgress] =
+    useState<SwarmDropProgress | null>(null);
+  const meshManagerRef = useRef<PartyMeshManager | null>(null);
+  const pocketlanManagerRef = useRef<PocketLANManager | null>(null);
+  const swarmDropEngineRef = useRef<SwarmDropEngine | null>(null);
+
+  const justCreatedHandledRef = useRef(false);
+
+  // Auto-open invite sheet if newly created or direct transfer if requested
   useEffect(() => {
-    if (searchParams?.get("justCreated") === "true") {
+    if (
+      searchParams?.get("justCreated") === "true" &&
+      !justCreatedHandledRef.current
+    ) {
+      justCreatedHandledRef.current = true;
       setIsInviteOpen(true);
+    }
+    const action = searchParams?.get("action");
+    if (action === "transfer" || action === "direct-transfer") {
+      setIsDirectTransferOpen(true);
     }
   }, [searchParams]);
 
-  // 1. Fetch Space details
+  // First-time member onboarding tour check
+  useEffect(() => {
+    try {
+      const key = `mosaic_tour_completed_${spaceId}_${user?.id || "guest"}`;
+      if (
+        !localStorage.getItem(key) &&
+        searchParams?.get("justCreated") !== "true"
+      ) {
+        const timer = setTimeout(() => setIsTourOpen(true), 1200);
+        return () => clearTimeout(timer);
+      }
+    } catch {
+      // LocalStorage access safe
+    }
+  }, [spaceId, user?.id, searchParams]);
+
+  // Load Ghost Mode burner pseudonym from storage
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`mosaic_ghost_alias_${spaceId}`);
+      if (saved) setGhostAlias(saved);
+    } catch {
+      // LocalStorage access safe
+    }
+  }, [spaceId]);
+
+  const handleSaveGhostAlias = (alias: string | null) => {
+    setGhostAlias(alias);
+    try {
+      if (alias) {
+        localStorage.setItem(`mosaic_ghost_alias_${spaceId}`, alias);
+      } else {
+        localStorage.removeItem(`mosaic_ghost_alias_${spaceId}`);
+      }
+    } catch {
+      // LocalStorage access safe
+    }
+  };
+
+  // 1. Fetch Space details (with IndexedDB offline cache fallback)
   const {
     data: space,
     isLoading: isSpaceLoading,
     error: spaceError,
   } = useQuery({
     queryKey: ["space", spaceId],
-    queryFn: () => api.getSpace(spaceId),
-    enabled: !!spaceId,
+    queryFn: async () => {
+      try {
+        const res = await api.getSpace(spaceId);
+        await spacesRepo.saveSpace(res);
+        return res;
+      } catch (err) {
+        const cached = await spacesRepo.getSpace(spaceId);
+        if (cached) return cached;
+        throw err;
+      }
+    },
+    enabled: !!spaceId && !isDemo,
     retry: 1,
   });
 
-  // 2. Fetch Members
-  const { data: membersData } = useQuery({
-    queryKey: ["space-members", spaceId],
-    queryFn: () => api.getMembers(spaceId),
-    enabled: !!spaceId,
-    refetchInterval: 10000,
+  const isVisitor = space?.current_role === "visitor";
+
+  // Fetch Parent Space details if this is a linked child team space
+  const { data: parentSpaceData } = useQuery({
+    queryKey: ["space", space?.parent_space_id],
+    queryFn: () => (space?.parent_space_id ? api.getSpace(space.parent_space_id) : null),
+    enabled: Boolean(space?.parent_space_id && space?.space_type === "team" && !isDemo),
+    staleTime: 60000,
   });
 
-  // 3. Fetch All Artifacts
-  const { data: artifactsData } = useQuery({
+  // 2. Fetch Members (with IndexedDB offline cache fallback)
+  const {
+    data: membersData,
+    isLoading: isMembersLoading,
+    isError: isMembersError,
+  } = useQuery({
+    queryKey: ["space-members", spaceId],
+    queryFn: async () => {
+      try {
+        const res = await api.getMembers(spaceId);
+        await spacesRepo.saveMembers(spaceId, res.members);
+        return res;
+      } catch (err) {
+        const cached = await spacesRepo.getMembers(spaceId);
+        if (cached && cached.length > 0) {
+          return { members: cached, total_count: cached.length };
+        }
+        throw err;
+      }
+    },
+    enabled: !!spaceId && !isDemo,
+    staleTime: 30000,
+  });
+
+  // 3. Fetch All Artifacts (with IndexedDB cache & optimistic pending artifacts merge)
+  const {
+    data: artifactsData,
+    isLoading: isArtifactsLoading,
+    isError: isArtifactsError,
+  } = useQuery({
     queryKey: ["space-artifacts", spaceId],
-    queryFn: () => api.listArtifacts(spaceId),
-    enabled: !!spaceId,
+    queryFn: async () => {
+      let serverArtifacts: ArtifactResponse[] = [];
+      try {
+        const res = await api.listArtifacts(spaceId);
+        serverArtifacts = res.artifacts;
+        await artifactsRepo.saveArtifacts(spaceId, res.artifacts);
+      } catch (err) {
+        const cached = await artifactsRepo.getArtifacts(spaceId);
+        if (cached && cached.length > 0) {
+          return {
+            artifacts: cached,
+            total_count: cached.length,
+            space_id: spaceId,
+          };
+        }
+        throw err;
+      }
+      const cached = await artifactsRepo.getArtifacts(spaceId);
+      const optimistic = cached.filter((a) => a.id.startsWith("optimistic-"));
+      if (optimistic.length > 0) {
+        return {
+          space_id: spaceId,
+          artifacts: [...serverArtifacts, ...optimistic],
+          total_count: serverArtifacts.length + optimistic.length,
+        };
+      }
+      return {
+        space_id: spaceId,
+        artifacts: serverArtifacts,
+        total_count: serverArtifacts.length,
+      };
+    },
+    enabled: !!spaceId && !isDemo && !isVisitor,
+    staleTime: 60000,
   });
 
   // 4. Fetch Gallery Assets
-  const { data: assetsData } = useQuery({
+  const {
+    data: assetsData,
+    isLoading: isAssetsLoading,
+    isError: isAssetsError,
+  } = useQuery({
     queryKey: ["space-assets", spaceId],
     queryFn: () => api.listAssets(spaceId),
-    enabled: !!spaceId,
+    enabled: !!spaceId && !isDemo && !isVisitor,
+    staleTime: 60000,
   });
 
-  // 5. Realtime Activity & Connection Sync
-  const { events, connectionStatus, sendWebSocketMessage } = useSpaceRealtime({
+  // 5. Fetch Notifications
+  const { data: notificationsData } = useQuery({
+    queryKey: ["space-notifications", spaceId],
+    queryFn: () => api.listNotifications(spaceId),
+    enabled: !!spaceId && !isDemo && !isVisitor,
+    staleTime: 30000,
+  });
+
+  // 6. Realtime Activity & Connection Sync
+  const {
+    events,
+    connectionStatus,
+    sendWebSocketMessage,
+    startTyping,
+    stopTyping,
+    typingUsers,
+  } = useSpaceRealtime({
     spaceId,
-    onEventReceived: () => {
-      queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
-      queryClient.invalidateQueries({ queryKey: ["space-assets", spaceId] });
-      queryClient.invalidateQueries({ queryKey: ["space-members", spaceId] });
-      queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
+    enabled: !isVisitor,
+    onEventReceived: (event) => {
+      // Selective invalidation based on event type to avoid redundant multi-endpoint refetches
+      if (
+        event.type.startsWith("artifact.") ||
+        event.type.startsWith("message.") ||
+        event.type.startsWith("reaction.") ||
+        event.type.startsWith("poll.") ||
+        event.type.startsWith("checklist.") ||
+        event.type.startsWith("decision.") ||
+        event.type.startsWith("qa.")
+      ) {
+        queryClient.invalidateQueries({
+          queryKey: ["space-artifacts", spaceId],
+        });
+      } else if (event.type.startsWith("asset.")) {
+        queryClient.invalidateQueries({ queryKey: ["space-assets", spaceId] });
+      } else if (event.type.startsWith("membership.")) {
+        queryClient.invalidateQueries({ queryKey: ["space-members", spaceId] });
+        queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
+      } else if (event.type.startsWith("space.")) {
+        queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
+      }
+
+      // Confetti burst for major milestones
+      if (
+        event.type === "decision.recorded" ||
+        event.type === "poll.resolved"
+      ) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("trigger-confetti", { detail: { count: 100 } }),
+          );
+        }
+      }
+
+      // Only invalidate notifications if event is a notification, announcement, or decision
+      if (
+        event.type.startsWith("notification.") ||
+        event.type === "announcement.created" ||
+        event.type === "decision.recorded"
+      ) {
+        queryClient.invalidateQueries({
+          queryKey: ["space-notifications", spaceId],
+        });
+      }
     },
     onRawMessageReceived: (msg: any) => {
-      // Direct transfer notifications
-      if (msg.type === "direct_transfer.requested" && msg.transfer) {
+      if (msg.type === "peer.signal") {
+        meshManagerRef.current?.handleIncomingSignal(msg);
+      } else if (msg.type === "direct_transfer.requested" && msg.transfer) {
         if (msg.transfer.recipient_id === user?.id) {
           setIncomingTransfer(msg.transfer);
         }
@@ -168,14 +519,7 @@ export default function SpaceDetailPage() {
     },
   });
 
-  // Scroll chat to bottom when switching to Chat tab or when new messages arrive
-  useEffect(() => {
-    if (activeTab === "chat") {
-      chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [activeTab, artifactsData]);
-
-  // 6. WebRTC Sender Flow Helper
+  // WebRTC Sender Flow Helper
   const handleStartDirectTransfer = async (
     file: File,
     recipientId: string,
@@ -206,7 +550,7 @@ export default function SpaceDetailPage() {
     await sender.startOffer();
   };
 
-  // 7. WebRTC Recipient Accepted Helper
+  // WebRTC Recipient Accepted Helper
   const handleRecipientAccepted = async () => {
     if (!incomingTransfer) return;
     const iceResp = await api.getIceServers(spaceId);
@@ -237,7 +581,7 @@ export default function SpaceDetailPage() {
     activeReceiverRef.current = receiver;
   };
 
-  // 8. Mutations
+  // Mutations
   const removeMemberMutation = useMutation({
     mutationFn: (userId: string) => api.removeMember(spaceId, userId),
     onSuccess: () => {
@@ -246,25 +590,129 @@ export default function SpaceDetailPage() {
     },
   });
 
+  // Subscribe to local outbox mutations to keep active artifact list in sync & broadcast over PocketLAN
+  useEffect(() => {
+    const unsub = outboxManager.subscribe((record) => {
+      queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+      if (record && pocketlanManagerRef.current) {
+        pocketlanManagerRef.current.broadcastOutboxOperation(record);
+      }
+    });
+    return () => unsub();
+  }, [spaceId, queryClient]);
+
+  // PartyMesh, PocketLAN, and SwarmDrop Lifecycle
+  useEffect(() => {
+    if (!spaceId || !user?.id) return;
+
+    const meshManager = new PartyMeshManager(spaceId, user.id, (msg) => {
+      sendWebSocketMessage(msg);
+    });
+    meshManagerRef.current = meshManager;
+
+    const unsubDiags = meshManager.subscribeDiagnostics((diags) => {
+      setPeerDiagnostics(diags);
+    });
+
+    const pocketlanManager = new PocketLANManager(
+      spaceId,
+      user.id,
+      meshManager,
+    );
+    pocketlanManagerRef.current = pocketlanManager;
+
+    const swarmDropEngine = new SwarmDropEngine(
+      meshManager,
+      (progress) => setSwarmDropProgress(progress),
+      (blob) => {
+        const url = URL.createObjectURL(blob);
+        setReceivedBlobUrl(url);
+      },
+    );
+    swarmDropEngineRef.current = swarmDropEngine;
+
+    const handlePocketLANUpdate = () => {
+      queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+    };
+    window.addEventListener("mosaic:pocketlan_update", handlePocketLANUpdate);
+
+    return () => {
+      unsubDiags();
+      pocketlanManager.destroy();
+      swarmDropEngine.destroy();
+      meshManager.disconnectAll();
+      meshManagerRef.current = null;
+      pocketlanManagerRef.current = null;
+      swarmDropEngineRef.current = null;
+      window.removeEventListener(
+        "mosaic:pocketlan_update",
+        handlePocketLANUpdate,
+      );
+    };
+  }, [spaceId, user?.id, sendWebSocketMessage, queryClient]);
+
+  // Connect with active Space members over PartyMesh
+  useEffect(() => {
+    const memberList = membersData?.members;
+    if (!memberList || !meshManagerRef.current || !user?.id) return;
+    memberList.forEach((m) => {
+      if (m.user_id !== user.id) {
+        meshManagerRef.current?.connectToPeer(m.user_id, m.display_name);
+      }
+    });
+  }, [membersData?.members, user?.id]);
+
   const votePollMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       pollId,
       optionIds,
     }: {
       pollId: string;
       optionIds: string[];
-    }) =>
-      api.votePoll(spaceId, pollId, {
-        option_ids: optionIds,
-        client_mutation_id: `vote-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      }),
+    }) => {
+      const clientMutationId = `vote-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      const isOnline = connectivityMonitor.getStatus();
+      if (!isOnline) {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: user?.display_name || "You",
+          type: "vote_poll",
+          payload: {
+            poll_id: pollId,
+            option_ids: optionIds,
+            client_mutation_id: clientMutationId,
+          },
+        });
+        return;
+      }
+      try {
+        return await api.votePoll(spaceId, pollId, {
+          option_ids: optionIds,
+          client_mutation_id: clientMutationId,
+        });
+      } catch {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: user?.display_name || "You",
+          type: "vote_poll",
+          payload: {
+            poll_id: pollId,
+            option_ids: optionIds,
+            client_mutation_id: clientMutationId,
+          },
+        });
+      }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+      syncEngine.triggerSync(spaceId).catch(() => {});
     },
   });
 
   const toggleChecklistMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       checklistId,
       itemId,
       completed,
@@ -272,45 +720,209 @@ export default function SpaceDetailPage() {
       checklistId: string;
       itemId: string;
       completed: boolean;
-    }) =>
-      api.toggleChecklistItem(spaceId, checklistId, itemId, {
-        completed,
-        client_mutation_id: `toggle-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      }),
+    }) => {
+      const clientMutationId = `toggle-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      const isOnline = connectivityMonitor.getStatus();
+      if (!isOnline) {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: user?.display_name || "You",
+          type: "toggle_checklist_item",
+          payload: {
+            checklist_id: checklistId,
+            item_id: itemId,
+            completed,
+            client_mutation_id: clientMutationId,
+          },
+        });
+        return;
+      }
+      try {
+        return await api.toggleChecklistItem(spaceId, checklistId, itemId, {
+          completed,
+          client_mutation_id: clientMutationId,
+        });
+      } catch {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: user?.display_name || "You",
+          type: "toggle_checklist_item",
+          payload: {
+            checklist_id: checklistId,
+            item_id: itemId,
+            completed,
+            client_mutation_id: clientMutationId,
+          },
+        });
+      }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+      syncEngine.triggerSync(spaceId).catch(() => {});
     },
   });
 
-  const handleSendMessage = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (
-      !messageInput.trim() ||
-      isSendingMessage ||
-      space?.status === "completed"
-    )
-      return;
+  const reopenSpaceMutation = useMutation({
+    mutationFn: () => api.reopenSpace(spaceId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
+    },
+  });
 
-    const textToSend = messageInput.trim();
-    setMessageInput("");
+  const [isSendingMessage, setIsSendingMessage] = useState(false);
+
+  const handleSendMessage = async (
+    text: string,
+    replyToId?: string,
+    mentions?: string[],
+  ) => {
     setIsSendingMessage(true);
-
+    const effectiveText = ghostAlias ? `[👻 ${ghostAlias}]: ${text}` : text;
+    if (isDemo) {
+      const now = new Date().toISOString();
+      const newMsg: ArtifactResponse = {
+        id: `demo-msg-${Date.now()}`,
+        space_id: "demo",
+        type: "message",
+        created_by: user?.id || "demo-guest",
+        created_at: now,
+        updated_at: now,
+        status: "active",
+        version: 1,
+        content: { text: effectiveText, reply_to_id: replyToId, mentions },
+        creator: {
+          id: user?.id || "demo-guest",
+          display_name:
+            ghostAlias || user?.display_name || "You (Explorer Guest)",
+        },
+      };
+      setDemoMessages((prev) => [...prev, newMsg]);
+      setDemoArtifacts((prev) => [...prev, newMsg]);
+      setIsSendingMessage(false);
+      return;
+    }
     try {
       const clientMutationId = `msg-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-      await api.createMessage(spaceId, {
-        text: textToSend,
-        client_mutation_id: clientMutationId,
-      });
-      queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
-    } catch (err: any) {
-      alert(err.message || "Failed to send message.");
-      setMessageInput(textToSend);
+      const isOnline = connectivityMonitor.getStatus();
+      if (!isOnline) {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: ghostAlias || user?.display_name || "You",
+          type: "create_message",
+          payload: {
+            text: effectiveText,
+            reply_to_id: replyToId,
+            mentions,
+            client_mutation_id: clientMutationId,
+          },
+        });
+        queryClient.invalidateQueries({
+          queryKey: ["space-artifacts", spaceId],
+        });
+      } else {
+        try {
+          await api.createMessage(spaceId, {
+            text: effectiveText,
+            reply_to_id: replyToId,
+            mentions,
+            client_mutation_id: clientMutationId,
+          });
+        } catch {
+          await outboxManager.queueOperation({
+            spaceId,
+            userId: user?.id || "anonymous",
+            userDisplayName: ghostAlias || user?.display_name || "You",
+            type: "create_message",
+            payload: {
+              text: effectiveText,
+              reply_to_id: replyToId,
+              mentions,
+              client_mutation_id: clientMutationId,
+            },
+          });
+        }
+        queryClient.invalidateQueries({
+          queryKey: ["space-artifacts", spaceId],
+        });
+        syncEngine.triggerSync(spaceId).catch(() => {});
+      }
     } finally {
       setIsSendingMessage(false);
     }
   };
 
-  if (isSpaceLoading) {
+  const handleEditMessage = async (messageId: string, newText: string) => {
+    await api.editMessage(spaceId, messageId, { text: newText });
+    queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+  };
+
+  const handleDeleteMessage = async (messageId: string) => {
+    await api.deleteMessage(spaceId, messageId);
+    queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+  };
+
+  const handleToggleReaction = async (messageId: string, emoji: string) => {
+    const artifact = artifactsData?.artifacts.find((a) => a.id === messageId);
+    const existingReaction = artifact?.content?.reactions?.find(
+      (r: any) => r.emoji === emoji && r.users?.includes(user?.id),
+    );
+
+    if (existingReaction) {
+      await api.removeReaction(spaceId, messageId, emoji);
+    } else {
+      await api.addReaction(spaceId, messageId, { emoji });
+    }
+    queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+  };
+
+  const handleResolveDecision = async (pollId: string, topOption: string) => {
+    const clientMutationId = `dec-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    const isOnline = connectivityMonitor.getStatus();
+    if (!isOnline) {
+      await outboxManager.queueOperation({
+        spaceId,
+        userId: user?.id || "anonymous",
+        userDisplayName: user?.display_name || "You",
+        type: "record_decision",
+        payload: {
+          poll_id: pollId,
+          title: `Decision from Poll`,
+          outcome: topOption,
+          client_mutation_id: clientMutationId,
+        },
+      });
+      queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+      return;
+    }
+    try {
+      await api.recordDecision(spaceId, {
+        poll_id: pollId,
+        title: `Decision from Poll`,
+        outcome: topOption,
+        client_mutation_id: clientMutationId,
+      });
+    } catch {
+      await outboxManager.queueOperation({
+        spaceId,
+        userId: user?.id || "anonymous",
+        userDisplayName: user?.display_name || "You",
+        type: "record_decision",
+        payload: {
+          poll_id: pollId,
+          title: `Decision from Poll`,
+          outcome: topOption,
+          client_mutation_id: clientMutationId,
+        },
+      });
+    }
+    queryClient.invalidateQueries({ queryKey: ["space-artifacts", spaceId] });
+    syncEngine.triggerSync(spaceId).catch(() => {});
+  };
+
+  if (!isDemo && isSpaceLoading) {
     return (
       <div
         style={{
@@ -336,7 +948,7 @@ export default function SpaceDetailPage() {
     );
   }
 
-  if (spaceError || !space) {
+  if (!isDemo && (spaceError || !space)) {
     return (
       <div
         className="container"
@@ -370,1575 +982,594 @@ export default function SpaceDetailPage() {
     );
   }
 
-  const isHost = space.current_role === "host";
-  const isCompleted = space.status === "completed";
-  const members = membersData?.members || [];
-  const artifacts = artifactsData?.artifacts || [];
-  const assets = assetsData?.assets || [];
+  const activeSpace = isDemo ? DEMO_SPACE : space!;
+  const isHost = activeSpace.current_role === "host";
+  const isCompleted = activeSpace.status === "completed";
+  const members = isDemo ? DEMO_MEMBERS : membersData?.members || [];
+  const artifacts = isDemo ? demoArtifacts : artifactsData?.artifacts || [];
+  const assets = isDemo ? DEMO_ASSETS : assetsData?.assets || [];
+  const displayEvents = isDemo ? DEMO_EVENTS : events;
+  const notifications = notificationsData?.notifications || [];
+  const unreadNotificationsCount = notifications.filter(
+    (n) => !n.is_read,
+  ).length;
 
-  const messages = artifacts.filter((a) => a.type === "message");
+  // Filter artifacts by category
+  const messages = isDemo
+    ? demoMessages
+    : artifacts.filter((a) => a.type === "message");
   const polls = artifacts.filter((a) => a.type === "poll");
   const checklists = artifacts.filter((a) => a.type === "checklist");
-
-  const renderEventDescription = (
-    type: string,
-    data: Record<string, any>,
-    actorName: string,
-  ) => {
-    switch (type) {
-      case "space.created":
-        return `created the Space "${data.title || space.title}"`;
-      case "space.updated":
-        return `updated Space details`;
-      case "space.completed":
-        return `completed this Space and preserved it as a shared memory`;
-      case "space.reopened":
-        return `reopened this Space`;
-      case "membership.joined":
-        return `joined the Space as ${data.role || "member"}`;
-      case "membership.removed":
-        return `removed ${data.removed_display_name || "a member"} from the Space`;
-      case "artifact.created":
-        if (data.type === "message")
-          return `sent a message: "${data.text?.slice(0, 40)}${data.text?.length > 40 ? "..." : ""}"`;
-        if (data.type === "poll") return `created a poll: "${data.question}"`;
-        if (data.type === "checklist")
-          return `created a checklist: "${data.title}"`;
-        if (data.type === "file")
-          return `uploaded a file: "${data.original_name}"`;
-        return `shared an artifact`;
-      case "poll.voted":
-        return `voted on poll "${data.poll_question || "Poll"}"`;
-      case "checklist.updated":
-        return `${data.completed ? "completed" : "uncompleted"} "${data.item_text}" in ${data.checklist_title}`;
-      default:
-        return `shared an update`;
-    }
-  };
+  const decisions = artifacts.filter((a) => a.type === "decision");
+  const questions = artifacts.filter((a) => a.type === "question");
 
   return (
     <div
+      className="space-page"
       style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}
     >
-      {/* Space Header */}
-      <header
-        style={{
-          position: "sticky",
-          top: 0,
-          zIndex: "var(--mosaic-z-header)",
-          backgroundColor: "var(--mosaic-color-surface-base)",
-          borderBottom: "1px solid var(--mosaic-color-border-subtle)",
-          boxShadow: "var(--mosaic-shadow-sm)",
-        }}
-      >
+      {isDemo && <DemoBanner onExit={() => router.push("/")} />}
+
+      <SpaceHeader
+        space={activeSpace}
+        connectionStatus={connectionStatus}
+        unreadNotificationsCount={unreadNotificationsCount}
+        members={members}
+        onOpenInvite={() => setIsInviteOpen(true)}
+        onOpenSummary={() => setIsSummaryOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenAnnouncement={() => setIsAnnouncementModalOpen(true)}
+        onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+        onOpenCompleteModal={() => setIsCompleteModalOpen(true)}
+        onReopenSpace={() => reopenSpaceMutation.mutate()}
+        isReopening={reopenSpaceMutation.isPending}
+        onOpenTour={() => setIsTourOpen(true)}
+        onOpenDoorCheckIn={() => setIsDoorCheckInOpen(true)}
+        onOpenAutoDestruct={() => setIsAutoDestructOpen(true)}
+        onOpenGhostMode={() => setIsGhostModeOpen(true)}
+        ghostAlias={ghostAlias}
+        onOpenRadar={() => setIsRadarOpen(true)}
+        onOpenNfc={() => setIsNfcOpen(true)}
+        onOpenManageModules={() => setIsManageModulesOpen(true)}
+      />
+
+      {isCompleted && (
+        <CompletedSpaceBanner
+          spaceId={activeSpace.id}
+          onOpenSummary={() => setIsSummaryOpen(true)}
+        />
+      )}
+
+      {/* Non-member Public Event Visitor Preview Banner */}
+      {activeSpace.current_role === "visitor" && (
         <div
-          className="container"
+          className="visitor-preview-banner"
           style={{
+            background: "linear-gradient(135deg, rgba(36, 106, 90, 0.16) 0%, rgba(36, 106, 90, 0.06) 100%)",
+            borderBottom: "1px solid var(--mosaic-color-brand-primary)",
+            padding: "12px 24px",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            height: "64px",
+            flexWrap: "wrap",
+            gap: "12px",
+            fontSize: "0.95rem",
           }}
         >
-          {/* Left: Back & Title */}
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <Link
-              href="/"
-              aria-label="Back to Spaces"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: "36px",
-                height: "36px",
-                borderRadius: "var(--mosaic-radius-sm)",
-                color: "var(--mosaic-color-text-primary)",
-              }}
-            >
-              <ArrowLeft size={20} />
-            </Link>
-            <div>
-              <div
-                style={{ display: "flex", alignItems: "center", gap: "8px" }}
-              >
-                <span
-                  style={{
-                    display: "inline-block",
-                    width: "10px",
-                    height: "10px",
-                    borderRadius: "50%",
-                    backgroundColor:
-                      space.cover_color || "var(--mosaic-color-brand-primary)",
-                  }}
-                />
-                <h1
-                  style={{ fontSize: "1.125rem", fontWeight: 700, margin: 0 }}
-                >
-                  {space.title}
-                </h1>
-                <span
-                  style={{
-                    fontSize: "0.75rem",
-                    padding: "2px 8px",
-                    borderRadius: "var(--mosaic-radius-full)",
-                    backgroundColor: isCompleted
-                      ? "var(--mosaic-color-brand-subtle)"
-                      : "var(--mosaic-color-surface-subtle)",
-                    color: isCompleted
-                      ? "var(--mosaic-color-brand-strong)"
-                      : "var(--mosaic-color-text-secondary)",
-                    fontWeight: 700,
-                    textTransform: "capitalize",
-                  }}
-                >
-                  {isCompleted ? "Completed Memory" : space.template}
-                </span>
-              </div>
-              <div
-                style={{
-                  fontSize: "0.8125rem",
-                  color: "var(--mosaic-color-text-secondary)",
-                }}
-              >
-                {members.length} {members.length === 1 ? "person" : "people"} ·{" "}
-                {space.status}
-              </div>
-            </div>
+          <div>
+            <strong>Previewing Event Community:</strong> You are exploring this space as a visitor. Join to chat, discover teammates, and participate in activities.
           </div>
-
-          {/* Right: Realtime Status, Summary, & Actions */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <div
-              onClick={() => setIsDiagnosticsOpen(true)}
-              style={{ cursor: "pointer" }}
-              title="Click to view network diagnostics"
-            >
-              <StatusChip
-                status={connectionStatus}
-                label={
-                  connectionStatus === "connected"
-                    ? "Live"
-                    : connectionStatus === "reconnecting"
-                      ? "Reconnecting"
-                      : "Offline"
-                }
-              />
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setIsSummaryOpen(true)}
-              title="Space Memory Recap"
-            >
-              <Sparkles size={16} />
-              <span>Memory</span>
-            </Button>
-            {!isCompleted && (
-              <>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setIsDirectTransferOpen(true)}
-                  title="Direct P2P transfer"
-                >
-                  <Wifi size={16} />
-                  <span>Direct Transfer</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setIsInviteOpen(true)}
-                  title="Invite people"
-                >
-                  <QrCode size={16} />
-                  <span>Invite</span>
-                </Button>
-              </>
-            )}
-
-            {isHost && (
-              <Button
-                variant={isCompleted ? "secondary" : "ghost"}
-                size="sm"
-                onClick={() => setIsCompleteModalOpen(true)}
-                title={isCompleted ? "Reopen Space" : "Complete Space"}
-              >
-                {isCompleted ? (
-                  <RefreshCw size={16} />
-                ) : (
-                  <CheckCircle2 size={16} />
-                )}
-                <span>{isCompleted ? "Reopen" : "Complete"}</span>
-              </Button>
-            )}
-          </div>
-        </div>
-      </header>
-
-      {/* Completed Space Read-Only Banner */}
-      {isCompleted && (
-        <div
-          style={{
-            backgroundColor: "var(--mosaic-color-brand-subtle)",
-            borderBottom: "1px solid var(--mosaic-color-border-subtle)",
-            padding: "10px var(--mosaic-space-4)",
-          }}
-        >
-          <div
-            className="container"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              fontSize: "0.875rem",
-              color: "var(--mosaic-color-text-primary)",
-            }}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={handleJoinPublicSpace}
+            isLoading={isJoiningSpace}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <Lock size={16} color="var(--mosaic-color-brand-primary)" />
-              <span>
-                <strong>Space Completed</strong> — Preserved as a read-only
-                memory. All media, activity, and decisions remain browsable and
-                exportable.
-              </span>
-            </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsSummaryOpen(true)}
-            >
-              <span>View Memory Recap</span>
-            </Button>
-          </div>
+            Join Event Community
+          </Button>
         </div>
       )}
 
-      {/* Main Container with Tabs */}
-      <div
-        className="container"
-        style={{
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          padding: "var(--mosaic-space-6) 0",
-        }}
-      >
-        {/* Navigation Tabs Bar */}
+      {/* Event Lifecycle Banner (Pre-Event, Live-Event, Post-Event) */}
+      {activeSpace.space_type === "event" && (
         <div
+          className={`event-lifecycle-banner event-lifecycle-banner--${activeSpace.lifecycle_status || "live_event"}`}
           style={{
-            display: "flex",
-            gap: "8px",
+            background:
+              activeSpace.lifecycle_status === "pre_event"
+                ? "var(--mosaic-color-surface-hover, rgba(36,106,90,0.08))"
+                : activeSpace.lifecycle_status === "post_event"
+                  ? "rgba(100, 116, 139, 0.08)"
+                  : "linear-gradient(90deg, rgba(36,106,90,0.15) 0%, rgba(46,125,50,0.1) 100%)",
             borderBottom: "1px solid var(--mosaic-color-border-subtle)",
-            marginBottom: "var(--mosaic-space-6)",
-            overflowX: "auto",
+            padding: "10px 24px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "12px",
+            fontSize: "0.9rem",
           }}
         >
-          {[
-            {
-              id: "home",
-              label: `Activity (${events.length})`,
-              icon: Activity,
-            },
-            {
-              id: "chat",
-              label: `Chat (${messages.length})`,
-              icon: MessageSquare,
-            },
-            {
-              id: "gallery",
-              label: `Gallery (${assets.length})`,
-              icon: ImageIcon,
-            },
-            {
-              id: "organize",
-              label: `Organize (${polls.length + checklists.length})`,
-              icon: CheckCircle2,
-            },
-            { id: "people", label: `People (${members.length})`, icon: Users },
-          ].map((t) => {
-            const Icon = t.icon;
-            const isSelected = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setActiveTab(t.id as TabId)}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  padding: "12px 16px",
-                  fontSize: "0.9375rem",
-                  fontWeight: isSelected ? 700 : 500,
-                  color: isSelected
-                    ? "var(--mosaic-color-brand-primary)"
-                    : "var(--mosaic-color-text-secondary)",
-                  borderBottom: isSelected
-                    ? "2px solid var(--mosaic-color-brand-primary)"
-                    : "2px solid transparent",
-                  whiteSpace: "nowrap",
-                  cursor: "pointer",
-                }}
+          {activeSpace.lifecycle_status === "pre_event" && (
+            <>
+              <div>
+                <strong style={{ color: "var(--mosaic-color-brand-strong)" }}>Pre-Event Community</strong>
+                {" • "}
+                <span>
+                  Event starts in {getEventCountdown(activeSpace.starts_at)}. Discover teammates, browse skills, and explore channels.
+                </span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => navigateToTab("people")}
               >
-                <Icon size={18} />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
+                Browse Participant Skills
+              </Button>
+            </>
+          )}
+
+          {(activeSpace.lifecycle_status === "live_event" || !activeSpace.lifecycle_status) && (
+            <>
+              <div>
+                <strong style={{ color: "var(--mosaic-color-brand-primary)" }}>Event is Live!</strong>
+                {" • "}
+                <span>Stay tuned for announcements, schedule updates, and team collaboration.</span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => navigateToTab("event")}
+              >
+                Live Schedule
+              </Button>
+            </>
+          )}
+
+          {activeSpace.lifecycle_status === "post_event" && (
+            <>
+              <div>
+                <strong style={{ color: "var(--mosaic-color-text-secondary)" }}>Event Concluded</strong>
+                {" • "}
+                <span>Explore showcase projects, export Memory Capsule, and stay connected.</span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => navigateToTab("expo")}
+              >
+                Explore Showcase
+              </Button>
+            </>
+          )}
         </div>
+      )}
 
-        {/* Tab 1: HOME (Live Activity Timeline) */}
-        {activeTab === "home" && (
-          <div style={{ maxWidth: "760px", margin: "0 auto", width: "100%" }}>
-            {/* Quick Share / Action Row (disabled if completed) */}
-            {!isCompleted ? (
-              <div
-                style={{
-                  display: "flex",
-                  gap: "8px",
-                  marginBottom: "var(--mosaic-space-6)",
-                  flexWrap: "wrap",
-                }}
-              >
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={() => setActiveTab("chat")}
-                  style={{ flex: 1, minWidth: "140px" }}
-                >
-                  <MessageSquare size={16} />
-                  <span>Message</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setIsUploadModalOpen(true)}
-                >
-                  <UploadCloud size={16} />
-                  <span>Upload Media</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setIsDirectTransferOpen(true)}
-                >
-                  <Wifi size={16} />
-                  <span>Direct Transfer</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setIsPollModalOpen(true)}
-                >
-                  <Vote size={16} />
-                  <span>Create Poll</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setIsChecklistModalOpen(true)}
-                >
-                  <CheckSquare size={16} />
-                  <span>Create Checklist</span>
-                </Button>
-              </div>
-            ) : (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "12px 16px",
-                  borderRadius: "var(--mosaic-radius-md)",
-                  backgroundColor: "var(--mosaic-color-surface-subtle)",
-                  marginBottom: "var(--mosaic-space-6)",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    fontSize: "0.875rem",
-                  }}
-                >
-                  <Sparkles
-                    size={18}
-                    color="var(--mosaic-color-brand-primary)"
-                  />
-                  <span>
-                    Explore the complete story and timeline of this event below.
-                  </span>
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setIsSummaryOpen(true)}
-                >
-                  <Download size={14} />
-                  <span>Export Memory</span>
-                </Button>
-              </div>
-            )}
-
-            {/* Live Ordered Timeline Feed */}
-            {events.length > 0 ? (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "var(--mosaic-space-3)",
-                }}
-              >
-                {events.map((ev) => (
-                  <Card key={ev.event_id} padding="md">
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "flex-start",
-                        gap: "12px",
-                      }}
-                    >
-                      <Avatar name={ev.actor.display_name} size="md" />
-                      <div style={{ flex: 1 }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            marginBottom: "4px",
-                          }}
-                        >
-                          <span style={{ fontSize: "0.9375rem" }}>
-                            <strong
-                              style={{
-                                color: "var(--mosaic-color-text-primary)",
-                              }}
-                            >
-                              {ev.actor.display_name}
-                            </strong>{" "}
-                            <span
-                              style={{
-                                color: "var(--mosaic-color-text-secondary)",
-                              }}
-                            >
-                              {renderEventDescription(
-                                ev.type,
-                                ev.data,
-                                ev.actor.display_name,
-                              )}
-                            </span>
-                          </span>
-                          <span
-                            style={{
-                              fontSize: "0.75rem",
-                              color: "var(--mosaic-color-text-muted)",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "4px",
-                            }}
-                          >
-                            <Clock size={12} />
-                            <span>
-                              {new Date(ev.occurred_at).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </span>
-                          </span>
-                        </div>
-
-                        {/* Optional Event payload card */}
-                        {ev.type === "space.created" && (
-                          <div
-                            style={{
-                              marginTop: "8px",
-                              padding: "8px 12px",
-                              borderRadius: "var(--mosaic-radius-sm)",
-                              backgroundColor:
-                                "var(--mosaic-color-surface-subtle)",
-                              fontSize: "0.875rem",
-                              color: "var(--mosaic-color-text-secondary)",
-                            }}
-                          >
-                            Welcome to <strong>{space.title}</strong>! This
-                            Space was initialized with template:{" "}
-                            <em>{space.template}</em>.
-                          </div>
-                        )}
-                        {ev.type === "artifact.created" &&
-                          ev.data.type === "message" && (
-                            <div
-                              style={{
-                                marginTop: "6px",
-                                padding: "10px 14px",
-                                borderRadius: "var(--mosaic-radius-md)",
-                                backgroundColor:
-                                  "var(--mosaic-color-surface-subtle)",
-                                fontSize: "0.9375rem",
-                                color: "var(--mosaic-color-text-primary)",
-                              }}
-                            >
-                              {ev.data.text}
-                            </div>
-                          )}
-                        {ev.type === "artifact.created" &&
-                          ev.data.type === "file" && (
-                            <div
-                              style={{
-                                marginTop: "6px",
-                                padding: "10px 14px",
-                                borderRadius: "var(--mosaic-radius-md)",
-                                backgroundColor:
-                                  "var(--mosaic-color-surface-subtle)",
-                                fontSize: "0.9375rem",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: "8px",
-                                }}
-                              >
-                                <File
-                                  size={18}
-                                  color="var(--mosaic-color-brand-primary)"
-                                />
-                                <span style={{ fontWeight: 600 }}>
-                                  {ev.data.original_name}
-                                </span>
-                                <span
-                                  style={{
-                                    fontSize: "0.8125rem",
-                                    color: "var(--mosaic-color-text-muted)",
-                                  }}
-                                >
-                                  (
-                                  {(ev.data.size_bytes / (1024 * 1024)).toFixed(
-                                    2,
-                                  )}{" "}
-                                  MB)
-                                </span>
-                              </div>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => setActiveTab("gallery")}
-                              >
-                                View in Gallery
-                              </Button>
-                            </div>
-                          )}
-                      </div>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            ) : (
-              <Card
-                padding="lg"
-                style={{
-                  textAlign: "center",
-                  padding: "var(--mosaic-space-8) var(--mosaic-space-6)",
-                }}
-              >
-                <div
-                  style={{
-                    width: "48px",
-                    height: "48px",
-                    borderRadius: "var(--mosaic-radius-full)",
-                    backgroundColor: "var(--mosaic-color-brand-subtle)",
-                    color: "var(--mosaic-color-brand-primary)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    margin: "0 auto var(--mosaic-space-4) auto",
-                  }}
-                >
-                  <Sparkles size={24} />
-                </div>
-                <h3
-                  style={{
-                    fontSize: "1.125rem",
-                    fontWeight: 700,
-                    marginBottom: "var(--mosaic-space-2)",
-                  }}
-                >
-                  Your Space is ready
-                </h3>
-                <p
-                  style={{
-                    color: "var(--mosaic-color-text-secondary)",
-                    maxWidth: "420px",
-                    margin: "0 auto var(--mosaic-space-5) auto",
-                    lineHeight: 1.5,
-                  }}
-                >
-                  Invite people to join by scanning a QR code or opening a link.
-                  Shared activity and messages will appear here in real time.
-                </p>
-                <Button variant="primary" onClick={() => setIsInviteOpen(true)}>
-                  <QrCode size={16} />
-                  <span>Invite People to Space</span>
-                </Button>
-              </Card>
-            )}
+      {/* Team Space Linked Banner */}
+      {activeSpace.space_type === "team" && activeSpace.parent_space_id && (
+        <div
+          style={{
+            background: "var(--mosaic-color-brand-subtle)",
+            border: "1px solid var(--mosaic-color-border-strong)",
+            borderRadius: "var(--mosaic-radius-md)",
+            padding: "0.75rem 1.25rem",
+            margin: "0 auto 1rem auto",
+            maxWidth: "1200px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "0.75rem",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+            <span style={{ fontSize: "1.2rem" }}>👥</span>
+            <div>
+              <strong style={{ color: "var(--mosaic-color-brand-strong)", fontSize: "0.95rem" }}>Team Space</strong>
+              {" • "}
+              <span style={{ color: "var(--mosaic-color-text-secondary)", fontSize: "0.9rem" }}>
+                Linked to {parentSpaceData?.title ? <strong style={{ color: "var(--mosaic-color-text-primary)" }}>{parentSpaceData.title}</strong> : "Parent Event"}
+              </span>
+            </div>
           </div>
-        )}
-
-        {/* Tab 2: CHAT */}
-        {activeTab === "chat" && (
-          <div
+          <Link
+            href={`/spaces/${activeSpace.parent_space_id}`}
             style={{
-              maxWidth: "760px",
-              margin: "0 auto",
-              width: "100%",
+              fontSize: "0.85rem",
+              fontWeight: 600,
+              color: "var(--mosaic-color-brand-strong)",
+              textDecoration: "underline",
               display: "flex",
-              flexDirection: "column",
-              height: "calc(100vh - 220px)",
+              alignItems: "center",
+              gap: "0.25rem",
             }}
           >
-            {/* Message Feed */}
-            <div
-              style={{
-                flex: 1,
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-                gap: "var(--mosaic-space-3)",
-                paddingRight: "4px",
-                marginBottom: "var(--mosaic-space-4)",
-              }}
-            >
-              {messages.length === 0 ? (
-                <div
-                  style={{
-                    flex: 1,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "var(--mosaic-color-text-secondary)",
-                  }}
-                >
-                  <MessageSquare
-                    size={32}
-                    style={{ marginBottom: "8px", opacity: 0.5 }}
-                  />
-                  <div>No messages yet.</div>
-                </div>
-              ) : (
-                messages.map((msg) => {
-                  const isMe = msg.created_by === user?.id;
-                  return (
-                    <div
-                      key={msg.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "flex-start",
-                        gap: "10px",
-                        flexDirection: isMe ? "row-reverse" : "row",
-                      }}
-                    >
-                      <Avatar name={msg.creator.display_name} size="sm" />
-                      <div
-                        style={{
-                          maxWidth: "70%",
-                          padding: "10px 14px",
-                          borderRadius: isMe
-                            ? "var(--mosaic-radius-lg) var(--mosaic-radius-sm) var(--mosaic-radius-lg) var(--mosaic-radius-lg)"
-                            : "var(--mosaic-radius-sm) var(--mosaic-radius-lg) var(--mosaic-radius-lg) var(--mosaic-radius-lg)",
-                          backgroundColor: isMe
-                            ? "var(--mosaic-color-brand-primary)"
-                            : "var(--mosaic-color-surface-subtle)",
-                          color: isMe
-                            ? "#FFFFFF"
-                            : "var(--mosaic-color-text-primary)",
-                          boxShadow: "var(--mosaic-shadow-sm)",
-                        }}
-                      >
-                        <div
-                          style={{
-                            fontSize: "0.75rem",
-                            fontWeight: 600,
-                            marginBottom: "2px",
-                            opacity: isMe ? 0.9 : 0.7,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: "8px",
-                          }}
-                        >
-                          <span>{msg.creator.display_name}</span>
-                          <span>
-                            {new Date(msg.created_at).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            fontSize: "0.9375rem",
-                            lineHeight: 1.4,
-                            wordBreak: "break-word",
-                          }}
-                        >
-                          {msg.content?.text}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-              <div ref={chatBottomRef} />
-            </div>
+            ← Return to {parentSpaceData?.title || "Event Space"}
+          </Link>
+        </div>
+      )}
 
-            {/* Bottom Message Composer (or read-only indicator) */}
-            {!isCompleted ? (
-              <form
-                onSubmit={handleSendMessage}
-                style={{ display: "flex", gap: "8px", alignItems: "center" }}
-              >
-                <input
-                  type="text"
-                  placeholder={`Message ${space.title}...`}
-                  value={messageInput}
-                  onChange={(e) => setMessageInput(e.target.value)}
-                  style={{
-                    flex: 1,
-                    padding: "12px 16px",
-                    borderRadius: "var(--mosaic-radius-full)",
-                    border: "1px solid var(--mosaic-color-border-subtle)",
-                    backgroundColor: "var(--mosaic-color-surface-base)",
-                    fontSize: "0.9375rem",
-                    outline: "none",
-                  }}
-                />
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={!messageInput.trim() || isSendingMessage}
-                  isLoading={isSendingMessage}
-                >
-                  <Send size={16} />
-                  <span>Send</span>
-                </Button>
-              </form>
-            ) : (
-              <div
-                style={{
-                  padding: "12px 16px",
-                  borderRadius: "var(--mosaic-radius-md)",
-                  backgroundColor: "var(--mosaic-color-surface-subtle)",
-                  textAlign: "center",
-                  fontSize: "0.875rem",
-                  color: "var(--mosaic-color-text-secondary)",
+      <div className="space-main container">
+        <SpaceNavigation
+          activeTab={activeTab}
+          onSelectTab={(tab: TabId) => navigateToTab(tab)}
+          spaceId={activeSpace.id}
+          spaceType={activeSpace.space_type}
+          template={activeSpace.template}
+          eventType={activeSpace.event_type}
+          enabledCapabilities={activeSpace.enabled_capabilities}
+          messageCount={messages.length}
+          assetCount={assets.length}
+          organizeCount={polls.length + checklists.length + decisions.length}
+          memberCount={members.length}
+          qaCount={questions.length}
+          sponsorCount={
+            artifacts.filter(
+              (a) => a.type === "sponsor_booth" && a.status === "active",
+            ).length
+          }
+          onOpenShare={() => setIsUploadModalOpen(true)}
+          isHost={isHost}
+          onOpenManageModules={() => setIsManageModulesOpen(true)}
+        />
+
+        <main
+          className="space-content-area"
+          style={{ flex: 1, minWidth: 0, width: "100%" }}
+        >
+          <ConflictBanner spaceId={activeSpace.id} />
+
+          {activeTab === "home" && (
+            <>
+              <SpaceCheatSheet spaceId={activeSpace.id} isHost={isHost} />
+              <SpaceDashboard
+                events={displayEvents}
+                artifacts={artifacts}
+                memberCount={members.length}
+                membersLoading={!isDemo && isMembersLoading}
+                membersUnavailable={!isDemo && isMembersError && !membersData}
+                assets={assets}
+                polls={polls}
+                checklists={checklists}
+                connectionStatus={connectionStatus}
+                isCompleted={isCompleted}
+                artifactsLoading={!isDemo && isArtifactsLoading}
+                assetsLoading={!isDemo && isAssetsLoading}
+                artifactsUnavailable={
+                  !isDemo && isArtifactsError && !artifactsData
+                }
+                assetsUnavailable={!isDemo && isAssetsError && !assetsData}
+                onNavigateTab={(tab) => isSpaceTab(tab) && navigateToTab(tab)}
+                onRetryOverview={() => {
+                  void queryClient.invalidateQueries({
+                    queryKey: ["space-members", spaceId],
+                  });
+                  void queryClient.invalidateQueries({
+                    queryKey: ["space-artifacts", spaceId],
+                  });
+                  void queryClient.invalidateQueries({
+                    queryKey: ["space-assets", spaceId],
+                  });
                 }}
-              >
-                Chat is archived in read-only mode for this completed Space.
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: GALLERY */}
-        {activeTab === "gallery" && (
-          <div style={{ maxWidth: "860px", margin: "0 auto", width: "100%" }}>
-            {/* Gallery Header */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "var(--mosaic-space-5)",
-              }}
-            >
-              <div>
-                <h2 style={{ fontSize: "1.25rem", fontWeight: 700 }}>
-                  Media & Files ({assets.length})
-                </h2>
-                <span
-                  style={{
-                    fontSize: "0.875rem",
-                    color: "var(--mosaic-color-text-secondary)",
-                  }}
-                >
-                  Photos and documents shared with this Space
-                </span>
-              </div>
-              {!isCompleted && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setIsUploadModalOpen(true)}
-                >
-                  <UploadCloud size={16} />
-                  <span>Upload Media</span>
-                </Button>
-              )}
-            </div>
-
-            {assets.length === 0 ? (
-              <Card
-                padding="lg"
-                style={{
-                  textAlign: "center",
-                  padding: "var(--mosaic-space-10) var(--mosaic-space-6)",
+                onOpenUpload={() => setIsUploadModalOpen(true)}
+                onOpenDirectTransfer={() => setIsDirectTransferOpen(true)}
+                onOpenPollModal={() => setIsPollModalOpen(true)}
+                onOpenChecklistModal={() => setIsChecklistModalOpen(true)}
+                onOpenInvite={() => setIsInviteOpen(true)}
+                onOpenSummary={() => setIsSummaryOpen(true)}
+                onSendReaction={(emoji) => {
+                  sendWebSocketMessage({
+                    type: "stage.reaction",
+                    space_id: activeSpace.id,
+                    emoji,
+                  });
                 }}
-              >
-                <ImageIcon
-                  size={36}
-                  color="var(--mosaic-color-brand-primary)"
-                  style={{ margin: "0 auto 12px auto" }}
-                />
-                <h3
-                  style={{
-                    fontSize: "1.125rem",
-                    fontWeight: 700,
-                    marginBottom: "6px",
-                  }}
-                >
-                  No media shared yet
-                </h3>
-                <p
-                  style={{
-                    color: "var(--mosaic-color-text-secondary)",
-                    marginBottom: "var(--mosaic-space-5)",
-                  }}
-                >
-                  Photos, travel itineraries, and files for everyone in the
-                  Space.
-                </p>
-                {!isCompleted && (
-                  <Button
-                    variant="primary"
-                    onClick={() => setIsUploadModalOpen(true)}
-                  >
-                    <UploadCloud size={16} />
-                    <span>Upload your first photo / file</span>
-                  </Button>
+                template={activeSpace.template}
+                eventType={activeSpace.event_type}
+                spaceId={activeSpace.id}
+                isHost={isHost}
+                onOpenManageModules={() => setIsManageModulesOpen(true)}
+              />
+            </>
+          )}
+
+          {(activeTab === "event" || hasVisitedEventOS) && (
+            <div
+              className="space-event-os-panel"
+              hidden={activeTab !== "event"}
+            >
+              <EventOSTab
+                key={activeSpace.id}
+                space={activeSpace}
+                members={members}
+                currentUserId={user?.id}
+                isHost={isHost}
+                isCompleted={isCompleted}
+                isActive={activeTab === "event"}
+                activeSection={activeEventSection}
+                onSelectSection={navigateToEventSection}
+                onNavigateTab={(tab) => isSpaceTab(tab) && navigateToTab(tab)}
+                announcements={artifacts.filter(
+                  (artifact) => artifact.type === "announcement",
                 )}
-              </Card>
-            ) : (
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
-                  gap: "var(--mosaic-space-4)",
+                announcementsLoading={!isDemo && isArtifactsLoading}
+                announcementsUnavailable={
+                  !isDemo && isArtifactsError && !artifactsData
+                }
+                onRetryAnnouncements={() => {
+                  void queryClient.invalidateQueries({
+                    queryKey: ["space-artifacts", spaceId],
+                  });
                 }}
-              >
-                {assets.map((asset) => {
-                  const isImage = asset.mime_type.startsWith("image/");
-                  return (
-                    <Card
-                      key={asset.id}
-                      padding="none"
-                      onClick={() => setSelectedAssetForPreview(asset)}
-                      style={{
-                        overflow: "hidden",
-                        cursor: "pointer",
-                        display: "flex",
-                        flexDirection: "column",
-                        transition:
-                          "transform 0.15s ease, box-shadow 0.15s ease",
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: "140px",
-                          backgroundColor: "var(--mosaic-color-surface-subtle)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          overflow: "hidden",
-                          position: "relative",
-                        }}
-                      >
-                        {isImage && asset.download_url ? (
-                          <img
-                            src={asset.download_url}
-                            alt={asset.original_name}
-                            loading="lazy"
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                              display: "block",
-                            }}
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = "none";
-                            }}
-                          />
-                        ) : isImage ? (
-                          <ImageIcon
-                            size={32}
-                            color="var(--mosaic-color-brand-primary)"
-                          />
-                        ) : (
-                          <File
-                            size={36}
-                            color="var(--mosaic-color-brand-primary)"
-                          />
-                        )}
-                      </div>
-                      <div style={{ padding: "10px 12px" }}>
-                        <div
-                          style={{
-                            fontSize: "0.875rem",
-                            fontWeight: 700,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            marginBottom: "4px",
-                          }}
-                        >
-                          {asset.original_name}
-                        </div>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            fontSize: "0.75rem",
-                            color: "var(--mosaic-color-text-secondary)",
-                          }}
-                        >
-                          <span>{asset.uploader.display_name}</span>
-                          <span>
-                            {(asset.size_bytes / (1024 * 1024)).toFixed(1)} MB
-                          </span>
-                        </div>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 4: ORGANIZE (Polls & Checklists) */}
-        {activeTab === "organize" && (
-          <div style={{ maxWidth: "760px", margin: "0 auto", width: "100%" }}>
-            {/* Header actions */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "var(--mosaic-space-5)",
-              }}
-            >
-              <div>
-                <h2 style={{ fontSize: "1.25rem", fontWeight: 700 }}>
-                  Decisions & Tasks
-                </h2>
-                <span
-                  style={{
-                    fontSize: "0.875rem",
-                    color: "var(--mosaic-color-text-secondary)",
-                  }}
-                >
-                  Polls and collaborative checklists for this Space
-                </span>
-              </div>
-              {!isCompleted && (
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setIsPollModalOpen(true)}
-                  >
-                    <Vote size={16} />
-                    <span>New Poll</span>
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setIsChecklistModalOpen(true)}
-                  >
-                    <CheckSquare size={16} />
-                    <span>New Checklist</span>
-                  </Button>
-                </div>
-              )}
+              />
             </div>
+          )}
 
-            {/* List Polls & Checklists */}
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: "var(--mosaic-space-6)",
+          {activeTab === "qa" && (
+            <QATab
+              spaceId={activeSpace.id}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+              currentUserRoleTag={
+                members.find((m) => m.user_id === user?.id)?.role_tag ||
+                undefined
+              }
+            />
+          )}
+
+          {activeTab === "trivia" && (
+            <TriviaTab
+              spaceId={activeSpace.id}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
+
+          {activeTab === "expo" && (
+            <ProjectExpoTab
+              spaceId={activeSpace.id}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
+
+          {activeTab === "sponsors" && (
+            <SponsorHubTab
+              spaceId={activeSpace.id}
+              currentUserId={user?.id}
+              currentUserName={user?.display_name}
+              currentUserEmail={user?.email || undefined}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
+
+          {activeTab === "foodrun" && (
+            <FoodRunTab
+              spaceId={activeSpace.id}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+              onSwitchToBills={() => navigateToTab("bills")}
+            />
+          )}
+
+          {activeTab === "bills" && (
+            <BillSplitTab
+              spaceId={activeSpace.id}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
+
+          {activeTab === "focus" && (
+            <FocusRoomTab
+              space={activeSpace}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
+
+          {activeTab === "games" && (
+            <GamesTab
+              space={activeSpace}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+              artifacts={artifacts}
+              onRefreshArtifacts={() => {
+                queryClient.invalidateQueries({
+                  queryKey: ["space-artifacts", spaceId],
+                });
               }}
-            >
-              {/* Polls Section */}
-              <div>
-                <h3
-                  style={{
-                    fontSize: "0.9375rem",
-                    fontWeight: 700,
-                    color: "var(--mosaic-color-text-secondary)",
-                    marginBottom: "var(--mosaic-space-3)",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.04em",
-                  }}
-                >
-                  Polls ({polls.length})
-                </h3>
-                {polls.length === 0 ? (
-                  <Card
-                    padding="md"
-                    style={{
-                      textAlign: "center",
-                      color: "var(--mosaic-color-text-secondary)",
-                    }}
-                  >
-                    No polls recorded.
-                  </Card>
-                ) : (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "var(--mosaic-space-4)",
-                    }}
-                  >
-                    {polls.map((poll) => {
-                      const options: Array<{
-                        id: string;
-                        label: string;
-                        votes: string[];
-                      }> = poll.content?.options || [];
-                      const totalVotes = options.reduce(
-                        (sum, o) => sum + (o.votes?.length || 0),
-                        0,
-                      );
-                      const myVotes = options
-                        .filter((o) => o.votes?.includes(user?.id || ""))
-                        .map((o) => o.id);
+            />
+          )}
 
-                      return (
-                        <Card key={poll.id} padding="lg">
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "flex-start",
-                              gap: "12px",
-                              marginBottom: "12px",
-                            }}
-                          >
-                            <Avatar
-                              name={poll.creator.display_name}
-                              size="md"
-                            />
-                            <div>
-                              <h4
-                                style={{
-                                  fontSize: "1.125rem",
-                                  fontWeight: 700,
-                                  margin: 0,
-                                }}
-                              >
-                                {poll.content?.question}
-                              </h4>
-                              <div
-                                style={{
-                                  fontSize: "0.8125rem",
-                                  color: "var(--mosaic-color-text-secondary)",
-                                }}
-                              >
-                                By {poll.creator.display_name} · {totalVotes}{" "}
-                                {totalVotes === 1 ? "vote" : "votes"}
-                              </div>
-                            </div>
-                          </div>
+          {activeTab === "orchestra" && (
+            <OrchestraTab
+              space={activeSpace}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
 
-                          {/* Options */}
-                          <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: "8px",
-                            }}
-                          >
-                            {options.map((opt) => {
-                              const voteCount = opt.votes?.length || 0;
-                              const pct =
-                                totalVotes > 0
-                                  ? Math.round((voteCount / totalVotes) * 100)
-                                  : 0;
-                              const isVoted = myVotes.includes(opt.id);
+          {activeTab === "intelligence" && (
+            <IntelligenceTab
+              space={activeSpace}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+              onNavigateTab={(tab) => isSpaceTab(tab) && navigateToTab(tab)}
+            />
+          )}
 
-                              return (
-                                <button
-                                  key={opt.id}
-                                  disabled={isCompleted}
-                                  onClick={() => {
-                                    if (isCompleted) return;
-                                    const nextVotes = isVoted
-                                      ? myVotes.filter((id) => id !== opt.id)
-                                      : poll.content?.allow_multiple
-                                        ? [...myVotes, opt.id]
-                                        : [opt.id];
-                                    votePollMutation.mutate({
-                                      pollId: poll.id,
-                                      optionIds: nextVotes,
-                                    });
-                                  }}
-                                  style={{
-                                    position: "relative",
-                                    padding: "10px 14px",
-                                    borderRadius: "var(--mosaic-radius-md)",
-                                    border: isVoted
-                                      ? "2px solid var(--mosaic-color-brand-primary)"
-                                      : "1px solid var(--mosaic-color-border-subtle)",
-                                    backgroundColor:
-                                      "var(--mosaic-color-surface-base)",
-                                    overflow: "hidden",
-                                    textAlign: "left",
-                                    cursor: isCompleted ? "default" : "pointer",
-                                  }}
-                                >
-                                  {/* Progress bar background */}
-                                  <div
-                                    style={{
-                                      position: "absolute",
-                                      left: 0,
-                                      top: 0,
-                                      bottom: 0,
-                                      width: `${pct}%`,
-                                      backgroundColor: isVoted
-                                        ? "var(--mosaic-color-brand-subtle)"
-                                        : "var(--mosaic-color-surface-subtle)",
-                                      zIndex: 0,
-                                      transition: "width 0.3s ease",
-                                    }}
-                                  />
-                                  <div
-                                    style={{
-                                      position: "relative",
-                                      zIndex: 1,
-                                      display: "flex",
-                                      alignItems: "center",
-                                      justifyContent: "space-between",
-                                    }}
-                                  >
-                                    <span
-                                      style={{
-                                        fontWeight: isVoted ? 700 : 500,
-                                        fontSize: "0.9375rem",
-                                      }}
-                                    >
-                                      {opt.label}
-                                    </span>
-                                    <span
-                                      style={{
-                                        fontSize: "0.8125rem",
-                                        color:
-                                          "var(--mosaic-color-text-secondary)",
-                                      }}
-                                    >
-                                      {voteCount} ({pct}%)
-                                    </span>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </Card>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+          {activeTab === "chat" && (
+            <LiveChat
+              spaceId={activeSpace.id}
+              members={members}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+              onOpenUpload={() => setIsUploadModalOpen(true)}
+              onOpenPollModal={() => setIsPollModalOpen(true)}
+              onOpenAnnouncement={() => setIsAnnouncementModalOpen(true)}
+              onNavigateToTeams={() => navigateToTab("teams")}
+            />
+          )}
 
-              {/* Checklists Section */}
-              <div>
-                <h3
-                  style={{
-                    fontSize: "0.9375rem",
-                    fontWeight: 700,
-                    color: "var(--mosaic-color-text-secondary)",
-                    marginBottom: "var(--mosaic-space-3)",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.04em",
-                  }}
-                >
-                  Checklists ({checklists.length})
-                </h3>
-                {checklists.length === 0 ? (
-                  <Card
-                    padding="md"
-                    style={{
-                      textAlign: "center",
-                      color: "var(--mosaic-color-text-secondary)",
-                    }}
-                  >
-                    No checklists recorded.
-                  </Card>
-                ) : (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "var(--mosaic-space-4)",
-                    }}
-                  >
-                    {checklists.map((chk) => {
-                      const items: Array<{
-                        id: string;
-                        text: string;
-                        completed: boolean;
-                      }> = chk.content?.items || [];
-                      const completedCount = items.filter(
-                        (it) => it.completed,
-                      ).length;
-                      const progressPct =
-                        items.length > 0
-                          ? Math.round((completedCount / items.length) * 100)
-                          : 0;
+          {activeTab === "teams" && (
+            <TeamFormationTab
+              spaceId={activeSpace.id}
+              spaceTitle={activeSpace.title}
+              members={members}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+            />
+          )}
 
-                      return (
-                        <Card key={chk.id} padding="lg">
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "flex-start",
-                              justifyContent: "space-between",
-                              marginBottom: "12px",
-                            }}
-                          >
-                            <div>
-                              <h4
-                                style={{
-                                  fontSize: "1.125rem",
-                                  fontWeight: 700,
-                                  margin: 0,
-                                }}
-                              >
-                                {chk.content?.title}
-                              </h4>
-                              <div
-                                style={{
-                                  fontSize: "0.8125rem",
-                                  color: "var(--mosaic-color-text-secondary)",
-                                }}
-                              >
-                                {completedCount} of {items.length} completed (
-                                {progressPct}%)
-                              </div>
-                            </div>
-                            <span
-                              style={{
-                                fontSize: "0.75rem",
-                                padding: "2px 8px",
-                                borderRadius: "var(--mosaic-radius-full)",
-                                backgroundColor:
-                                  progressPct === 100
-                                    ? "var(--mosaic-color-status-success-subtle)"
-                                    : "var(--mosaic-color-brand-subtle)",
-                                color:
-                                  progressPct === 100
-                                    ? "var(--mosaic-color-status-success)"
-                                    : "var(--mosaic-color-brand-strong)",
-                                fontWeight: 700,
-                              }}
-                            >
-                              {progressPct === 100 ? "Done" : `${progressPct}%`}
-                            </span>
-                          </div>
+          {activeTab === "gallery" && (
+            <GalleryTab
+              spaceId={activeSpace.id}
+              assets={assets}
+              isCompleted={isCompleted}
+              onSelectAsset={(asset: AssetResponse) =>
+                setSelectedAssetForPreview(asset)
+              }
+              onOpenUpload={() => setIsUploadModalOpen(true)}
+              currentUser={
+                user
+                  ? { id: user.id, display_name: user.display_name }
+                  : undefined
+              }
+              spaceType={activeSpace.space_type}
+              eventType={activeSpace.event_type}
+              template={activeSpace.template}
+            />
+          )}
 
-                          {/* Progress bar */}
-                          <div
-                            style={{
-                              width: "100%",
-                              height: "6px",
-                              backgroundColor:
-                                "var(--mosaic-color-surface-subtle)",
-                              borderRadius: "var(--mosaic-radius-full)",
-                              overflow: "hidden",
-                              marginBottom: "14px",
-                            }}
-                          >
-                            <div
-                              style={{
-                                width: `${progressPct}%`,
-                                height: "100%",
-                                backgroundColor:
-                                  "var(--mosaic-color-brand-primary)",
-                                transition: "width 0.3s ease",
-                              }}
-                            />
-                          </div>
+          {activeTab === "guestbook" && (
+            <GuestbookTab
+              spaceId={activeSpace.id}
+              isHost={isHost}
+              currentUser={
+                user
+                  ? { id: user.id, display_name: user.display_name }
+                  : undefined
+              }
+              template={activeSpace.template}
+              eventType={activeSpace.event_type}
+            />
+          )}
 
-                          {/* Checklist Items */}
-                          <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: "8px",
-                            }}
-                          >
-                            {items.map((it) => (
-                              <button
-                                key={it.id}
-                                disabled={isCompleted}
-                                onClick={() => {
-                                  if (isCompleted) return;
-                                  toggleChecklistMutation.mutate({
-                                    checklistId: chk.id,
-                                    itemId: it.id,
-                                    completed: !it.completed,
-                                  });
-                                }}
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: "10px",
-                                  padding: "8px 12px",
-                                  borderRadius: "var(--mosaic-radius-md)",
-                                  backgroundColor: it.completed
-                                    ? "var(--mosaic-color-surface-subtle)"
-                                    : "var(--mosaic-color-surface-base)",
-                                  border:
-                                    "1px solid var(--mosaic-color-border-subtle)",
-                                  textAlign: "left",
-                                  cursor: isCompleted ? "default" : "pointer",
-                                }}
-                              >
-                                {it.completed ? (
-                                  <CheckSquare
-                                    size={18}
-                                    color="var(--mosaic-color-brand-primary)"
-                                  />
-                                ) : (
-                                  <Square
-                                    size={18}
-                                    color="var(--mosaic-color-text-muted)"
-                                  />
-                                )}
-                                <span
-                                  style={{
-                                    fontSize: "0.9375rem",
-                                    textDecoration: it.completed
-                                      ? "line-through"
-                                      : "none",
-                                    color: it.completed
-                                      ? "var(--mosaic-color-text-muted)"
-                                      : "var(--mosaic-color-text-primary)",
-                                  }}
-                                >
-                                  {it.text}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </Card>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Tab 5: PEOPLE */}
-        {activeTab === "people" && (
-          <div style={{ maxWidth: "760px", margin: "0 auto", width: "100%" }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "var(--mosaic-space-4)",
-              }}
-            >
-              <div>
-                <h2 style={{ fontSize: "1.25rem", fontWeight: 700 }}>
-                  People ({members.length})
-                </h2>
-                <span
-                  style={{
-                    fontSize: "0.875rem",
-                    color: "var(--mosaic-color-text-secondary)",
-                  }}
-                >
-                  Members of this Space
-                </span>
-              </div>
-              {!isCompleted && (
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setIsDirectTransferOpen(true)}
-                  >
-                    <Wifi size={16} />
-                    <span>Direct Transfer</span>
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => setIsInviteOpen(true)}
-                  >
-                    <Plus size={16} />
-                    <span>Invite</span>
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            <Card padding="none">
-              {members.map((member, index) => (
-                <div
-                  key={member.user_id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "var(--mosaic-space-4) var(--mosaic-space-5)",
-                    borderBottom:
-                      index < members.length - 1
-                        ? "1px solid var(--mosaic-color-border-subtle)"
-                        : "none",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "12px",
-                    }}
-                  >
-                    <Avatar
-                      name={member.display_name}
-                      size="md"
-                      status={
-                        member.presence_status === "online"
-                          ? "online"
-                          : undefined
+          {activeTab === "organize" && (
+            <OrganizeTab
+              spaceId={activeSpace.id}
+              spaceTitle={activeSpace.title}
+              polls={polls}
+              checklists={checklists}
+              decisions={decisions}
+              currentUserId={user?.id}
+              isHost={isHost}
+              isCompleted={isCompleted}
+              onOpenPollModal={() => setIsPollModalOpen(true)}
+              onOpenChecklistModal={() => setIsChecklistModalOpen(true)}
+              onVotePoll={(pollId: string, optionIds: string[]) => {
+                if (isDemo) {
+                  setDemoArtifacts((prev) =>
+                    prev.map((a) => {
+                      if (a.id === pollId) {
+                        const opts = (a.content?.options || []).map(
+                          (o: any) => {
+                            const isVoted = optionIds.includes(o.id);
+                            const currentVotes: string[] = o.votes || [];
+                            const myId = user?.id || "demo-guest";
+                            const filtered = currentVotes.filter(
+                              (id) => id !== myId,
+                            );
+                            return {
+                              ...o,
+                              votes: isVoted ? [...filtered, myId] : filtered,
+                            };
+                          },
+                        );
+                        return {
+                          ...a,
+                          content: { ...a.content, options: opts },
+                        };
                       }
-                    />
-                    <div>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "8px",
-                        }}
-                      >
-                        <span
-                          style={{ fontWeight: 600, fontSize: "0.9375rem" }}
-                        >
-                          {member.display_name}
-                        </span>
-                        {member.role === "host" && (
-                          <span
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "4px",
-                              fontSize: "0.75rem",
-                              padding: "2px 8px",
-                              borderRadius: "var(--mosaic-radius-full)",
-                              backgroundColor:
-                                "var(--mosaic-color-brand-subtle)",
-                              color: "var(--mosaic-color-brand-strong)",
-                              fontWeight: 700,
-                            }}
-                          >
-                            <Shield size={12} />
-                            <span>Host</span>
-                          </span>
-                        )}
-                        {member.is_guest && (
-                          <span
-                            style={{
-                              fontSize: "0.75rem",
-                              padding: "2px 8px",
-                              borderRadius: "var(--mosaic-radius-full)",
-                              backgroundColor:
-                                "var(--mosaic-color-surface-subtle)",
-                              color: "var(--mosaic-color-text-secondary)",
-                            }}
-                          >
-                            Guest
-                          </span>
-                        )}
-                      </div>
-                      <span
-                        style={{
-                          fontSize: "0.8125rem",
-                          color: "var(--mosaic-color-text-muted)",
-                        }}
-                      >
-                        Joined {new Date(member.joined_at).toLocaleDateString()}
-                      </span>
-                    </div>
-                  </div>
+                      return a;
+                    }),
+                  );
+                } else {
+                  votePollMutation.mutate({ pollId, optionIds });
+                }
+              }}
+              onToggleChecklistItem={(
+                checklistId: string,
+                itemId: string,
+                completed: boolean,
+              ) => {
+                if (isDemo) {
+                  setDemoArtifacts((prev) =>
+                    prev.map((a) => {
+                      if (a.id === checklistId) {
+                        const items = (a.content?.items || []).map((it: any) =>
+                          it.id === itemId ? { ...it, completed } : it,
+                        );
+                        return { ...a, content: { ...a.content, items } };
+                      }
+                      return a;
+                    }),
+                  );
+                } else {
+                  toggleChecklistMutation.mutate({
+                    checklistId,
+                    itemId,
+                    completed,
+                  });
+                }
+              }}
+              onResolveDecision={handleResolveDecision}
+            />
+          )}
 
-                  {/* Actions */}
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    {!isCompleted && member.user_id !== user?.id && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setIsDirectTransferOpen(true)}
-                        title="Direct WebRTC Transfer"
-                      >
-                        <Wifi size={14} />
-                        <span>Send File</span>
-                      </Button>
-                    )}
-
-                    {/* Host Action: Remove Member */}
-                    {!isCompleted && isHost && member.role !== "host" && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          if (
-                            confirm(
-                              `Remove ${member.display_name} from this Space?`,
-                            )
-                          ) {
-                            removeMemberMutation.mutate(member.user_id);
-                          }
-                        }}
-                        title="Remove member"
-                        style={{ color: "var(--mosaic-color-status-danger)" }}
-                      >
-                        <UserX size={16} />
-                        <span>Remove</span>
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </Card>
-          </div>
-        )}
+          {activeTab === "people" && (
+            <PeopleTab
+              spaceId={activeSpace.id}
+              members={members}
+              currentUserId={user?.id}
+              isHost={isHost}
+              onInitiateTransfer={() => setIsDirectTransferOpen(true)}
+              onRemoveMember={(userId: string) =>
+                removeMemberMutation.mutate(userId)
+              }
+              onOpenInviteModal={() => setIsInviteOpen(true)}
+              onOpenDoorCheckIn={() => setIsDoorCheckInOpen(true)}
+            />
+          )}
+        </main>
       </div>
 
       {/* Modals */}
       <InviteModal
         isOpen={isInviteOpen}
         onClose={() => setIsInviteOpen(false)}
-        spaceId={space.id}
-        spaceTitle={space.title}
+        spaceId={activeSpace.id}
+        spaceTitle={activeSpace.title}
         isHost={isHost}
       />
       <CreatePollModal
         isOpen={isPollModalOpen}
         onClose={() => setIsPollModalOpen(false)}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
         onPollCreated={() =>
           queryClient.invalidateQueries({
             queryKey: ["space-artifacts", spaceId],
@@ -1948,7 +1579,7 @@ export default function SpaceDetailPage() {
       <CreateChecklistModal
         isOpen={isChecklistModalOpen}
         onClose={() => setIsChecklistModalOpen(false)}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
         onChecklistCreated={() =>
           queryClient.invalidateQueries({
             queryKey: ["space-artifacts", spaceId],
@@ -1958,7 +1589,7 @@ export default function SpaceDetailPage() {
       <UploadModal
         isOpen={isUploadModalOpen}
         onClose={() => setIsUploadModalOpen(false)}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
         onUploadCompleted={() => {
           queryClient.invalidateQueries({
             queryKey: ["space-assets", spaceId],
@@ -1970,13 +1601,15 @@ export default function SpaceDetailPage() {
       />
       <MediaLightbox
         asset={selectedAssetForPreview}
-        spaceId={space.id}
+        assets={assets}
+        spaceId={activeSpace.id}
         onClose={() => setSelectedAssetForPreview(null)}
+        onNavigate={(asset) => setSelectedAssetForPreview(asset)}
       />
       <DirectTransferModal
         isOpen={isDirectTransferOpen}
         onClose={() => setIsDirectTransferOpen(false)}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
         members={members}
         currentUserId={user?.id}
         onStartTransfer={handleStartDirectTransfer}
@@ -1984,7 +1617,7 @@ export default function SpaceDetailPage() {
       />
       <IncomingTransferModal
         transfer={incomingTransfer}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
         progress={incomingProgress}
         receivedBlobUrl={receivedBlobUrl}
         onClose={() => {
@@ -1997,13 +1630,13 @@ export default function SpaceDetailPage() {
       <SpaceSummaryModal
         isOpen={isSummaryOpen}
         onClose={() => setIsSummaryOpen(false)}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
       />
       <CompleteSpaceModal
         isOpen={isCompleteModalOpen}
         onClose={() => setIsCompleteModalOpen(false)}
-        spaceId={space.id}
-        spaceTitle={space.title}
+        spaceId={activeSpace.id}
+        spaceTitle={activeSpace.title}
         isCompleted={isCompleted}
         onStatusChanged={() => {
           queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
@@ -2015,12 +1648,153 @@ export default function SpaceDetailPage() {
       <DiagnosticsModal
         isOpen={isDiagnosticsOpen}
         onClose={() => setIsDiagnosticsOpen(false)}
-        spaceId={space.id}
+        spaceId={activeSpace.id}
         connectionStatus={connectionStatus}
         latestSequence={
           events.length > 0 ? Math.max(...events.map((e) => e.sequence)) : 0
         }
+        peerDiagnostics={peerDiagnostics}
       />
+      <SpaceSettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        space={activeSpace}
+        onUpdated={() => {
+          queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
+          setIsSettingsOpen(false);
+        }}
+      />
+      <CreateAnnouncementModal
+        spaceId={activeSpace.id}
+        isOpen={isAnnouncementModalOpen}
+        onClose={() => setIsAnnouncementModalOpen(false)}
+        onCreated={() => {
+          queryClient.invalidateQueries({
+            queryKey: ["space-artifacts", spaceId],
+          });
+        }}
+      />
+      <SpaceOnboardingTour
+        spaceId={activeSpace.id}
+        userId={user?.id}
+        isOpen={isTourOpen}
+        onClose={() => setIsTourOpen(false)}
+        onNavigateTab={(tab) => isSpaceTab(tab) && navigateToTab(tab)}
+      />
+      <DoorCheckInModal
+        isOpen={isDoorCheckInOpen}
+        onClose={() => setIsDoorCheckInOpen(false)}
+        spaceTitle={activeSpace.title}
+        members={members}
+      />
+      <AutoDestructModal
+        isOpen={isAutoDestructOpen}
+        onClose={() => setIsAutoDestructOpen(false)}
+        spaceId={activeSpace.id}
+        spaceTitle={activeSpace.title}
+        endsAt={activeSpace.ends_at}
+        onUpdatedEndsAt={() => {
+          queryClient.invalidateQueries({ queryKey: ["space", spaceId] });
+        }}
+      />
+      <GhostModeModal
+        isOpen={isGhostModeOpen}
+        onClose={() => setIsGhostModeOpen(false)}
+        spaceId={activeSpace.id}
+        currentGhostAlias={ghostAlias}
+        onSaveGhostAlias={handleSaveGhostAlias}
+      />
+      <CreateSecretSantaModal
+        isOpen={isSecretSantaModalOpen}
+        onClose={() => setIsSecretSantaModalOpen(false)}
+        spaceId={activeSpace.id}
+        onCreated={() => {
+          queryClient.invalidateQueries({
+            queryKey: ["space-artifacts", spaceId],
+          });
+        }}
+      />
+      {isRadarOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="radar-modal-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            backgroundColor: "rgba(0, 0, 0, 0.75)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsRadarOpen(false);
+          }}
+        >
+          <div
+            style={{
+              position: "relative",
+              width: "100%",
+              maxWidth: "480px",
+              maxHeight: "90vh",
+              overflowY: "auto",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setIsRadarOpen(false)}
+              aria-label="Close Radar"
+              style={{
+                position: "absolute",
+                top: "14px",
+                right: "14px",
+                zIndex: 10,
+                background: "rgba(0,0,0,0.5)",
+                border: "none",
+                borderRadius: "50%",
+                width: "32px",
+                height: "32px",
+                color: "#fff",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              ✕
+            </button>
+            <RendezvousRadar spaceId={activeSpace.id} isHost={isHost} />
+          </div>
+        </div>
+      )}
+      <NfcPairingModal
+        isOpen={isNfcOpen}
+        onClose={() => setIsNfcOpen(false)}
+        spaceTitle={activeSpace.title}
+        inviteUrl={
+          typeof window !== "undefined"
+            ? `${window.location.origin}/invite/${activeSpace.id}`
+            : `/invite/${activeSpace.id}`
+        }
+        isHost={isHost}
+      />
+      <ManageModulesModal
+        isOpen={isManageModulesOpen}
+        onClose={() => setIsManageModulesOpen(false)}
+        spaceId={activeSpace.id}
+        currentCapabilities={activeSpace.enabled_capabilities || []}
+        template={activeSpace.template}
+        onCapabilitiesUpdated={(newCaps) => {
+          queryClient.setQueryData(["space", spaceId], (prev: any) =>
+            prev ? { ...prev, enabled_capabilities: newCaps } : prev
+          );
+        }}
+      />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
+      <ConfettiCanvas />
     </div>
   );
 }

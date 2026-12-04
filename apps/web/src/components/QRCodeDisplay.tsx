@@ -31,7 +31,7 @@ export const QRCodeDisplay: React.FC<QRCodeDisplayProps> = ({
         size={size}
         level="M"
         includeMargin={false}
-        fgColor="var(--mosaic-color-text-primary)"
+        fgColor="#0f172a"
         bgColor="#FFFFFF"
       />
     </div>

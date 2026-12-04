@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
-from sqlalchemy import String, DateTime, ForeignKey, Index, JSON
+from sqlalchemy import String, DateTime, ForeignKey, Index, JSON, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from apps.api.src.database import Base
 
@@ -21,6 +21,7 @@ class Artifact(Base):
     space_id: Mapped[str] = mapped_column(String(36), ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False, index=True)
     type: Mapped[str] = mapped_column(String(50), nullable=False)  # message, poll, checklist, file
     created_by: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="active", nullable=False)  # active, archived, deleted
     content: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

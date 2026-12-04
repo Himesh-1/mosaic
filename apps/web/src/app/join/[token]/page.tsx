@@ -18,6 +18,7 @@ import { api } from "../../../lib/api";
 import { Button } from "../../../components/Button";
 import { Card } from "../../../components/Card";
 import { Avatar } from "../../../components/Avatar";
+import { MosaicLogo } from "../../../components/MosaicLogo";
 
 export default function JoinSpacePage() {
   const params = useParams();
@@ -219,27 +220,14 @@ export default function JoinSpacePage() {
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: "8px",
+              gap: "10px",
               color: "var(--mosaic-color-text-primary)",
               fontWeight: 700,
               fontSize: "1.25rem",
               textDecoration: "none",
             }}
           >
-            <div
-              style={{
-                width: "28px",
-                height: "28px",
-                borderRadius: "var(--mosaic-radius-sm)",
-                backgroundColor: "var(--mosaic-color-brand-primary)",
-                color: "#FFF",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Sparkles size={16} />
-            </div>
+            <MosaicLogo size={32} />
             <span>Mosaic</span>
           </Link>
         </div>
@@ -384,14 +372,10 @@ export default function JoinSpacePage() {
                     placeholder="Enter your name to join"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
+                    className="mosaic-field"
                     style={{
-                      width: "100%",
-                      padding: "10px 12px 10px 38px",
-                      borderRadius: "var(--mosaic-radius-md)",
-                      border: "1px solid var(--mosaic-color-border-subtle)",
-                      backgroundColor: "var(--mosaic-color-surface-base)",
+                      paddingLeft: "38px",
                       fontSize: "1rem",
-                      boxSizing: "border-box",
                     }}
                   />
                 </div>

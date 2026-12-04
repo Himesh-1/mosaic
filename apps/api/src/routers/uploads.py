@@ -35,21 +35,44 @@ router = APIRouter(prefix="/spaces", tags=["Uploads & Assets"])
 
 async def ensure_space_active(space_id: str, db: AsyncSession) -> None:
     space = await db.get(Space, space_id)
-    if space and space.status == "completed":
+    if not space:
+        return
+    if space.status in ("completed", "archived", "expired"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="space_completed_read_only: This Space is completed and read-only.",
+            detail=f"space_read_only: This Space is {space.status} and read-only.",
         )
+    if space.ends_at:
+        now = datetime.now(timezone.utc)
+        ends_at = space.ends_at if space.ends_at.tzinfo else space.ends_at.replace(tzinfo=timezone.utc)
+        if ends_at <= now:
+            space.status = "expired"
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="space_expired: This Space has expired and is read-only.",
+            )
 
 
 def build_asset_response(asset: Asset, uploader: User) -> AssetResponse:
     download_url = None
+    thumbnail_url = None
     if asset.status == "ready":
         download_url = storage_service.generate_presigned_download_url(
             storage_key=asset.storage_key,
             original_name=asset.original_name,
             expires_in_seconds=900,
         )
+        if asset.thumbnail_key:
+            thumbnail_url = storage_service.generate_presigned_download_url(
+                storage_key=asset.thumbnail_key,
+                original_name=f"thumb_{asset.original_name}.webp",
+                expires_in_seconds=900,
+            )
+
+    func_name = None
+    if "wedding_function" in asset.__dict__ and asset.wedding_function:
+        func_name = asset.wedding_function.name
 
     return AssetResponse(
         id=asset.id,
@@ -62,14 +85,22 @@ def build_asset_response(asset: Asset, uploader: User) -> AssetResponse:
         storage_key=asset.storage_key,
         thumbnail_key=asset.thumbnail_key,
         download_url=download_url,
+        thumbnail_url=thumbnail_url,
         status=asset.status,
         created_at=asset.created_at,
         completed_at=asset.completed_at,
         uploader=EventActorInfo(
-            id=uploader.id,
-            display_name=uploader.display_name,
-            avatar_asset_id=uploader.avatar_asset_id,
+            id=uploader.id if uploader else asset.uploader_id,
+            display_name=getattr(asset, "author_name", None) or (uploader.display_name if uploader else "Guest"),
+            avatar_asset_id=uploader.avatar_asset_id if uploader else None,
         ),
+        function_id=getattr(asset, "function_id", None),
+        function_name=func_name,
+        caption=getattr(asset, "caption", None),
+        is_photographer=bool(getattr(asset, "is_photographer", False)),
+        is_approved_for_wall=bool(getattr(asset, "is_approved_for_wall", True)),
+        author_name=getattr(asset, "author_name", None),
+        reactions=getattr(asset, "reactions", {}) or {},
     )
 
 
@@ -117,6 +148,10 @@ async def sign_upload(
         size_bytes=payload.size_bytes,
         storage_key=storage_key,
         status="pending_upload",
+        function_id=payload.function_id,
+        caption=payload.caption,
+        is_photographer=bool(payload.is_photographer or membership.role in ("photographer", "curator")),
+        author_name=payload.author_name or (membership.user.display_name if hasattr(membership, "user") and membership.user else None),
     )
     db.add(asset)
 
@@ -163,7 +198,7 @@ async def complete_upload(
     if is_applied and prev_response:
         return AssetResponse(**prev_response)
 
-    stmt = select(Asset).options(selectinload(Asset.uploader)).where(
+    stmt = select(Asset).options(selectinload(Asset.uploader), selectinload(Asset.wedding_function)).where(
         Asset.id == asset_id,
         Asset.space_id == space_id,
     )
@@ -181,6 +216,14 @@ async def complete_upload(
     asset.completed_at = now
     if payload.sha256_hash:
         asset.sha256_hash = payload.sha256_hash
+    if payload.function_id:
+        asset.function_id = payload.function_id
+    if payload.caption:
+        asset.caption = payload.caption
+    if payload.is_photographer is not None:
+        asset.is_photographer = payload.is_photographer
+    if payload.author_name:
+        asset.author_name = payload.author_name
 
     # Create associated File Artifact
     artifact = Artifact(
@@ -193,6 +236,10 @@ async def complete_upload(
             "mime_type": asset.mime_type,
             "size_bytes": asset.size_bytes,
             "storage_key": asset.storage_key,
+            "function_id": asset.function_id,
+            "caption": asset.caption,
+            "is_photographer": asset.is_photographer,
+            "author_name": asset.author_name,
         },
     )
     db.add(artifact)
@@ -211,6 +258,10 @@ async def complete_upload(
             "original_name": asset.original_name,
             "mime_type": asset.mime_type,
             "size_bytes": asset.size_bytes,
+            "function_id": asset.function_id,
+            "caption": asset.caption,
+            "is_photographer": asset.is_photographer,
+            "author_name": asset.author_name,
         },
         artifact_id=artifact.id,
     )
@@ -223,8 +274,47 @@ async def complete_upload(
 
     await db.commit()
 
+    # Generate thumbnail if image or video
+    if asset.mime_type.startswith("image/"):
+        try:
+            from apps.worker.tasks.asset import generate_thumbnail
+            thumb_res = await generate_thumbnail(asset.id)
+            if thumb_res.get("thumbnail_key"):
+                asset.thumbnail_key = thumb_res["thumbnail_key"]
+                response_obj = build_asset_response(asset, asset.uploader)
+        except Exception:
+            pass
+    elif asset.mime_type.startswith("video/"):
+        try:
+            from apps.worker.tasks.video import generate_video_thumbnail, inspect_video, optimize_video_for_streaming
+            await inspect_video(asset.id)
+            thumb_res = await generate_video_thumbnail(asset.id)
+            if thumb_res.get("thumbnail_key"):
+                asset.thumbnail_key = thumb_res["thumbnail_key"]
+                response_obj = build_asset_response(asset, asset.uploader)
+            await optimize_video_for_streaming(asset.id)
+        except Exception:
+            pass
+
     # Realtime Broadcast
     await connection_manager.broadcast_to_space(space_id, build_event_envelope(event, asset.uploader))
+    if asset.mime_type.startswith("image/") or asset.mime_type.startswith("video/"):
+        await connection_manager.broadcast_to_space(
+            space_id,
+            {
+                "type": "wedding.photo_uploaded",
+                "space_id": space_id,
+                "asset_id": asset.id,
+                "function_id": asset.function_id,
+                "caption": asset.caption,
+                "is_photographer": asset.is_photographer,
+                "author_name": asset.author_name or (asset.uploader.display_name if asset.uploader else "Guest"),
+                "thumbnail_url": response_obj.thumbnail_url or response_obj.download_url,
+                "download_url": response_obj.download_url,
+                "mime_type": asset.mime_type,
+                "created_at": asset.created_at.isoformat(),
+            },
+        )
 
     return response_obj
 
@@ -266,19 +356,29 @@ async def get_asset_download_url(
 async def list_space_assets(
     space_id: str,
     limit: int = Query(50, ge=1, le=100),
+    function_id: Optional[str] = Query(None),
+    is_photographer: Optional[bool] = Query(None),
+    wall_only: bool = Query(False),
     membership: Membership = Depends(get_active_membership),
     db: AsyncSession = Depends(get_db),
 ) -> AssetListResponse:
     stmt = (
         select(Asset)
-        .options(selectinload(Asset.uploader))
+        .options(selectinload(Asset.uploader), selectinload(Asset.wedding_function))
         .where(
             Asset.space_id == space_id,
             Asset.status == "ready",
         )
-        .order_by(Asset.created_at.desc())
-        .limit(limit)
     )
+
+    if function_id:
+        stmt = stmt.where(Asset.function_id == function_id)
+    if is_photographer is not None:
+        stmt = stmt.where(Asset.is_photographer == is_photographer)
+    if wall_only:
+        stmt = stmt.where(Asset.is_approved_for_wall.is_(True))
+
+    stmt = stmt.order_by(Asset.created_at.desc()).limit(limit)
     res = await db.execute(stmt)
     assets = res.scalars().all()
 

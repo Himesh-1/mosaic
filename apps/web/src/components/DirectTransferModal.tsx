@@ -45,6 +45,7 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
   const [isInitiating, setIsInitiating] = useState(false);
   const [progress, setProgress] = useState<TransferProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
@@ -59,6 +60,27 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
     setError(null);
     setSelectedFile(file);
     setProgress(null);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      handleFileSelect(e.dataTransfer.files[0]);
+    }
   };
 
   const handleSend = async () => {
@@ -304,13 +326,22 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
               </label>
               <div
                 onClick={() => fileInputRef.current?.click()}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
                 style={{
-                  border: "2px dashed var(--mosaic-color-border-strong)",
-                  borderRadius: "var(--mosaic-radius-md)",
+                  border: isDragOver
+                    ? "2px dashed var(--mosaic-color-brand-primary)"
+                    : "2px dashed var(--mosaic-color-border-strong)",
+                  borderRadius: "var(--mosaic-radius-lg)",
                   padding: "var(--mosaic-space-6) var(--mosaic-space-4)",
                   textAlign: "center",
                   cursor: "pointer",
-                  backgroundColor: "var(--mosaic-color-surface-subtle)",
+                  backgroundColor: isDragOver
+                    ? "var(--mosaic-color-brand-subtle)"
+                    : "var(--mosaic-color-surface-subtle)",
+                  boxShadow: isDragOver ? "var(--mosaic-shadow-glow)" : "none",
+                  transition: "all 0.2s ease",
                 }}
               >
                 <input
@@ -330,7 +361,7 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
                       gap: "6px",
                     }}
                   >
-                    <File size={28} color="var(--mosaic-color-brand-primary)" />
+                    <File size={32} color="var(--mosaic-color-brand-primary)" />
                     <div style={{ fontWeight: 700, fontSize: "0.9375rem" }}>
                       {selectedFile.name}
                     </div>
@@ -349,10 +380,10 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
                       style={{
                         fontWeight: 600,
                         fontSize: "0.9375rem",
-                        marginBottom: "2px",
+                        marginBottom: "4px",
                       }}
                     >
-                      Click to choose a file
+                      {isDragOver ? "Drop file to attach" : "Click or drag & drop file"}
                     </div>
                     <div
                       style={{
@@ -384,7 +415,11 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
                   {progress.status === "connecting"
                     ? "Waiting for recipient approval & connecting..."
                     : progress.status === "transferring"
-                      ? `Streaming via WebRTC (${(progress.speedBps / 1024).toFixed(0)} KB/s)...`
+                      ? `Streaming via WebRTC (${(progress.speedBps / 1024).toFixed(0)} KB/s · ${
+                          progress.speedBps > 0
+                            ? Math.max(1, Math.round((progress.bytesTotal - progress.bytesTransferred) / progress.speedBps)) + "s left"
+                            : "calculating..."
+                        })`
                       : progress.status === "completed"
                         ? "Direct transfer complete!"
                         : "Transfer interrupted"}
@@ -414,6 +449,28 @@ export const DirectTransferModal: React.FC<DirectTransferModalProps> = ({
                   }}
                 />
               </div>
+
+              {isTransferring && (
+                <div style={{ textAlign: "center", marginBottom: "12px" }}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setProgress({
+                        bytesTransferred: progress.bytesTransferred,
+                        bytesTotal: progress.bytesTotal,
+                        percent: progress.percent,
+                        speedBps: 0,
+                        status: "failed",
+                        errorMessage: "Transfer cancelled by sender.",
+                      });
+                    }}
+                    style={{ color: "var(--mosaic-color-status-danger)" }}
+                  >
+                    Cancel Transfer
+                  </Button>
+                </div>
+              )}
 
               {isCompleted && (
                 <div

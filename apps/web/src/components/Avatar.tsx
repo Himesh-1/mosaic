@@ -8,17 +8,34 @@ interface AvatarProps {
   status?: "online" | "away" | "offline";
 }
 
+function getToneIndex(name: string): number {
+  const input = (name || "").trim().toLowerCase();
+  if (!input) return 0;
+  let hash = 0;
+  for (let i = 0; i < input.length; i++) {
+    hash = (hash * 31 + input.charCodeAt(i)) >>> 0;
+  }
+  return hash % 6;
+}
+
 export const Avatar: React.FC<AvatarProps> = ({
   name,
   size = "md",
   status,
 }) => {
   const getInitials = (n: string) => {
-    const parts = n.trim().split(" ");
+    const cleaned = n
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/[^a-zA-Z0-9\s]/g, " ")
+      .trim();
+    const parts = cleaned.split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
       return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
     }
-    return n.slice(0, 2).toUpperCase();
+    if (parts.length === 1) {
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+    return n.trim().slice(0, 2).toUpperCase() || "?";
   };
 
   const getDimension = () => {
@@ -33,45 +50,22 @@ export const Avatar: React.FC<AvatarProps> = ({
   };
 
   const dim = getDimension();
+  const initials = getInitials(name) || "?";
+  const toneIndex = getToneIndex(name);
+  const accessibleStatus = status ? `, ${status}` : "";
 
   return (
     <div
-      style={{
-        position: "relative",
-        width: `${dim}px`,
-        height: `${dim}px`,
-        borderRadius: "var(--mosaic-radius-full)",
-        backgroundColor: "var(--mosaic-color-brand-subtle)",
-        color: "var(--mosaic-color-brand-strong)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        fontWeight: 700,
-        fontSize:
-          size === "sm" ? "0.75rem" : size === "md" ? "0.875rem" : "1.125rem",
-        boxShadow: "var(--mosaic-shadow-sm)",
-      }}
-      aria-label={`Avatar for ${name}`}
+      className={`mosaic-avatar mosaic-avatar--${size} mosaic-avatar--tone-${toneIndex}`}
+      style={{ width: dim, height: dim }}
+      role="img"
+      aria-label={`${name || "Unknown person"}${accessibleStatus}`}
     >
-      {getInitials(name)}
+      {initials}
       {status && (
         <span
-          style={{
-            position: "absolute",
-            bottom: "0",
-            right: "0",
-            width: size === "sm" ? "8px" : "10px",
-            height: size === "sm" ? "8px" : "10px",
-            borderRadius: "50%",
-            backgroundColor:
-              status === "online"
-                ? "var(--mosaic-color-status-success)"
-                : status === "away"
-                  ? "var(--mosaic-color-status-warning)"
-                  : "var(--mosaic-color-text-muted)",
-            border: "2px solid var(--mosaic-color-surface-base)",
-          }}
-          title={status}
+          className={`mosaic-avatar__status mosaic-avatar__status--${status}`}
+          aria-hidden="true"
         />
       )}
     </div>

@@ -74,3 +74,39 @@ async def test_unauthorized_asset_access(client: AsyncClient):
     )
     url_resp = await client.get(f"/api/v1/spaces/{space_id}/assets/{asset_id}/url")
     assert url_resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_video_upload_and_poster_processing(client: AsyncClient):
+    # 1. Register host and create space
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": "videographer@example.com", "password": "password1234", "display_name": "Videographer"},
+    )
+    space_resp = await client.post("/api/v1/spaces", json={"title": "Video Showcase"})
+    space_id = space_resp.json()["id"]
+
+    # 2. Sign video upload
+    sign_resp = await client.post(
+        f"/api/v1/spaces/{space_id}/uploads/sign",
+        json={
+            "original_name": "highlight_reel.mp4",
+            "mime_type": "video/mp4",
+            "size_bytes": 10485760,
+        },
+    )
+    assert sign_resp.status_code == 200
+    asset_id = sign_resp.json()["asset_id"]
+
+    # 3. Complete video upload -> triggers video inspection & thumbnail poster generation
+    complete_resp = await client.post(
+        f"/api/v1/spaces/{space_id}/uploads/{asset_id}/complete",
+        json={},
+    )
+    assert complete_resp.status_code == 200
+    asset_data = complete_resp.json()
+    assert asset_data["status"] == "ready"
+    assert asset_data["mime_type"] == "video/mp4"
+    assert asset_data["thumbnail_key"] is not None
+    assert "_poster.webp" in asset_data["thumbnail_key"]
+    assert asset_data["thumbnail_url"] is not None

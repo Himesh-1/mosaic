@@ -1,4 +1,51 @@
 import os
+import sys
+
+# On Windows in sandboxed environments, socket.socketpair() hangs trying to connect to 127.0.0.1.
+# Patch ProactorEventLoop self-pipe using an OS pipe and Overlapped completion posting.
+if os.name == "nt":
+    try:
+        import _overlapped
+        from asyncio.proactor_events import BaseProactorEventLoop
+
+        class _PipeSocket:
+            def __init__(self, fd):
+                self.fd = fd
+            def fileno(self):
+                return self.fd
+            def setblocking(self, b):
+                pass
+            def send(self, data):
+                return os.write(self.fd, data)
+            def recv(self, n):
+                return os.read(self.fd, n)
+            def close(self):
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
+
+        def _dummy_make_self_pipe(self):
+            r, w = os.pipe()
+            self._ssock = _PipeSocket(r)
+            self._csock = _PipeSocket(w)
+            self._internal_fds += 1
+
+        def _dummy_write_to_self(self):
+            if hasattr(self, "_proactor") and hasattr(self._proactor, "_iocp"):
+                try:
+                    ov = _overlapped.Overlapped()
+                    _overlapped.PostQueuedCompletionStatus(self._proactor._iocp, 0, 0, ov.address)
+                except OSError:
+                    pass
+
+        BaseProactorEventLoop._make_self_pipe = _dummy_make_self_pipe
+        BaseProactorEventLoop._close_self_pipe = lambda self: None
+        BaseProactorEventLoop._loop_self_reading = lambda self, f=None: None
+        BaseProactorEventLoop._write_to_self = _dummy_write_to_self
+    except Exception:
+        pass
+
 import pytest
 from typing import AsyncGenerator
 from httpx import ASGITransport, AsyncClient

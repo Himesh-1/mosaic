@@ -12,7 +12,9 @@ from apps.api.src.config import get_settings
 import apps.api.src.database as db_module
 from apps.api.src.models.activity import ActivityEvent
 from apps.api.src.models.membership import Membership
+from apps.api.src.models.space import Space
 from apps.api.src.models.session import DeviceSession
+from apps.api.src.models.transfer import DirectTransfer
 from apps.api.src.models.user import User
 from apps.api.src.services.activity import build_event_envelope, connection_manager
 from apps.api.src.services.presence import presence_service
@@ -104,6 +106,7 @@ async def websocket_realtime_endpoint(
     })
 
     subscribed_spaces = set()
+    subscribed_space_types: dict[str, str] = {}
 
     try:
         while True:
@@ -126,6 +129,7 @@ async def websocket_realtime_endpoint(
                 # Verify active membership and fetch missed events in short-lived DB session
                 missed_events = []
                 membership_valid = False
+                space_type = "personal"
                 async with db_module.AsyncSessionLocal() as db:
                     mem_stmt = select(Membership).where(
                         Membership.space_id == space_id,
@@ -137,6 +141,10 @@ async def websocket_realtime_endpoint(
 
                     if membership:
                         membership_valid = True
+                        space_entity = await db.get(Space, space_id)
+                        if space_entity:
+                            space_type = space_entity.space_type
+
                         if after_sequence is not None:
                             ev_stmt = (
                                 select(ActivityEvent)
@@ -161,6 +169,7 @@ async def websocket_realtime_endpoint(
                 # Register subscription
                 connection_manager.subscribe(websocket, space_id, device_session.id, user.id)
                 subscribed_spaces.add(space_id)
+                subscribed_space_types[space_id] = space_type
 
                 # Mark presence on subscribe
                 await presence_service.register_session(
@@ -171,7 +180,7 @@ async def websocket_realtime_endpoint(
                     ttl_seconds=120,
                 )
 
-                # Acknowledge subscription
+                # Acknowledge subscription first
                 await websocket.send_json({
                     "type": "subscribed",
                     "space_id": space_id,
@@ -181,6 +190,16 @@ async def websocket_realtime_endpoint(
                 for ev in missed_events:
                     envelope = build_event_envelope(ev, ev.actor)
                     await websocket.send_json(envelope)
+
+                # Broadcast presence event with tiered logic to other members in the space
+                await connection_manager.broadcast_tiered_presence(
+                    space_id=space_id,
+                    user_id=user.id,
+                    display_name=user.display_name,
+                    event_type="presence.join",
+                    space_type=space_type,
+                    exclude_websocket=websocket,
+                )
 
             # 2. Handle Presence Heartbeat
             elif msg_type == "presence.heartbeat":
@@ -193,23 +212,259 @@ async def websocket_realtime_endpoint(
                         display_name=user.display_name,
                     )
 
-            # 3. Handle WebRTC Direct Transfer Signaling (SDP offer/answer, ICE candidates)
+            # 3. Handle PartyMesh WebRTC Peer Signaling (SDP offer/answer, ICE candidates, close)
+            elif msg_type == "peer.signal":
+                space_id = msg.get("space_id")
+                target_user_id = msg.get("target_user_id")
+                signal_data = msg.get("signal")
+
+                if space_id in subscribed_spaces and signal_data and target_user_id:
+                    if target_user_id == user.id:
+                        await websocket.send_json({
+                            "type": "error",
+                            "code": "invalid_peer_target",
+                            "message": "Cannot signal oneself.",
+                        })
+                        continue
+
+                    # Verify recipient is active member of this Space
+                    async with db_module.AsyncSessionLocal() as db:
+                        mem_stmt = select(Membership).where(
+                            Membership.space_id == space_id,
+                            Membership.user_id == target_user_id,
+                            Membership.removed_at.is_(None),
+                        )
+                        mem_res = await db.execute(mem_stmt)
+                        target_mem = mem_res.scalars().first()
+
+                    if not target_mem:
+                        await websocket.send_json({
+                            "type": "error",
+                            "code": "peer_not_in_space",
+                            "message": "Target peer is not an active member of this Space.",
+                        })
+                        continue
+
+                    # Route targeted signal only to target_user_id
+                    sent = await connection_manager.send_to_user(
+                        space_id,
+                        target_user_id,
+                        {
+                            "type": "peer.signal",
+                            "space_id": space_id,
+                            "sender_user_id": user.id,
+                            "target_user_id": target_user_id,
+                            "signal": signal_data,
+                        },
+                    )
+                    if sent == 0:
+                        # Peer is not currently subscribed via WebSocket
+                        await websocket.send_json({
+                            "type": "peer.unavailable",
+                            "space_id": space_id,
+                            "target_user_id": target_user_id,
+                            "message": "Target peer has no active realtime connection in this Space.",
+                        })
+
+            # 4. Handle WebRTC Direct Transfer Signaling (SDP offer/answer, ICE candidates)
             elif msg_type == "direct_transfer.signal":
                 space_id = msg.get("space_id")
                 target_user_id = msg.get("target_user_id")
                 signal_data = msg.get("signal")
                 transfer_id = msg.get("transfer_id")
 
-                if space_id in subscribed_spaces and signal_data:
-                    # Broadcast or relay signal to the Space
+                if space_id not in subscribed_spaces:
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "not_subscribed",
+                        "message": "Cannot send transfer signals before subscribing to Space.",
+                    })
+                    continue
+
+                if not signal_data:
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "missing_signal_data",
+                        "message": "Signal payload is required.",
+                    })
+                    continue
+
+                if not target_user_id:
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "missing_recipient_target",
+                        "message": "Explicit target_user_id is required for direct transfer signaling.",
+                    })
+                    continue
+
+                if target_user_id == user.id:
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "invalid_peer_target",
+                        "message": "Cannot signal oneself for direct transfer.",
+                    })
+                    continue
+
+                # Verify target recipient is an active member in this Space
+                async with db_module.AsyncSessionLocal() as db:
+                    mem_stmt = select(Membership).where(
+                        Membership.space_id == space_id,
+                        Membership.user_id == target_user_id,
+                        Membership.removed_at.is_(None),
+                    )
+                    mem_res = await db.execute(mem_stmt)
+                    target_mem = mem_res.scalars().first()
+
+                    if not target_mem:
+                        await websocket.send_json({
+                            "type": "error",
+                            "code": "peer_not_in_space",
+                            "message": "Target recipient is not an active member of this Space.",
+                        })
+                        continue
+
+                    # If transfer_id is supplied, verify transfer existence and participant authorization
+                    if transfer_id:
+                        transfer_stmt = select(DirectTransfer).where(
+                            DirectTransfer.id == transfer_id,
+                            DirectTransfer.space_id == space_id,
+                        )
+                        transfer_res = await db.execute(transfer_stmt)
+                        transfer = transfer_res.scalars().first()
+                        if not transfer:
+                            await websocket.send_json({
+                                "type": "error",
+                                "code": "transfer_not_found",
+                                "message": "Direct transfer session not found.",
+                            })
+                            continue
+
+                        valid_peers = {transfer.sender_id, transfer.recipient_id}
+                        if user.id not in valid_peers or target_user_id not in valid_peers:
+                            await websocket.send_json({
+                                "type": "error",
+                                "code": "unauthorized_transfer_peer",
+                                "message": "You are not an authorized peer for this transfer.",
+                            })
+                            continue
+
+                payload = {
+                    "type": "direct_transfer.signal",
+                    "space_id": space_id,
+                    "sender_user_id": user.id,
+                    "target_user_id": target_user_id,
+                    "transfer_id": transfer_id,
+                    "signal": signal_data,
+                }
+                sent = await connection_manager.send_to_user(space_id, target_user_id, payload)
+                if sent == 0:
+                    await websocket.send_json({
+                        "type": "peer.unavailable",
+                        "space_id": space_id,
+                        "target_user_id": target_user_id,
+                        "message": "Target peer has no active realtime connection in this Space.",
+                    })
+
+            # 4. Handle Typing Indicators (Ephemeral, Space-scoped, no DB persistence)
+            elif msg_type in ("typing.start", "typing.stop"):
+                space_id = msg.get("space_id")
+                if space_id in subscribed_spaces:
+                    out_type = "typing.started" if msg_type == "typing.start" else "typing.stopped"
                     await connection_manager.broadcast_to_space(
                         space_id,
                         {
-                            "type": "direct_transfer.signal",
+                            "type": out_type,
                             "space_id": space_id,
+                            "user_id": user.id,
+                            "display_name": user.display_name,
+                        },
+                    )
+
+            # 5. Handle Live Stage Reactions (Ephemeral crowd energy, no DB persistence)
+            elif msg_type == "stage.reaction":
+                space_id = msg.get("space_id")
+                emoji = msg.get("emoji", "❤️")
+                if space_id in subscribed_spaces:
+                    await connection_manager.broadcast_to_space(
+                        space_id,
+                        {
+                            "type": "stage.reaction_stream",
+                            "space_id": space_id,
+                            "user_id": user.id,
+                            "display_name": user.display_name,
+                            "emoji": emoji,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+
+            # 6. Handle Discord-Style Voice Room Events & Audio Signaling
+            elif msg_type == "voice.join":
+                space_id = msg.get("space_id")
+                channel_id = msg.get("channel_id")
+                is_muted = bool(msg.get("is_muted", False))
+                is_deafened = bool(msg.get("is_deafened", False))
+                if space_id in subscribed_spaces and channel_id:
+                    await connection_manager.broadcast_to_space(
+                        space_id,
+                        {
+                            "type": "voice.user_joined",
+                            "space_id": space_id,
+                            "channel_id": channel_id,
+                            "user_id": user.id,
+                            "display_name": user.display_name,
+                            "avatar_asset_id": user.avatar_asset_id,
+                            "is_muted": is_muted,
+                            "is_deafened": is_deafened,
+                            "is_speaking": False,
+                        },
+                    )
+
+            elif msg_type == "voice.leave":
+                space_id = msg.get("space_id")
+                channel_id = msg.get("channel_id")
+                if space_id in subscribed_spaces and channel_id:
+                    await connection_manager.broadcast_to_space(
+                        space_id,
+                        {
+                            "type": "voice.user_left",
+                            "space_id": space_id,
+                            "channel_id": channel_id,
+                            "user_id": user.id,
+                        },
+                    )
+
+            elif msg_type == "voice.state":
+                space_id = msg.get("space_id")
+                channel_id = msg.get("channel_id")
+                if space_id in subscribed_spaces and channel_id:
+                    await connection_manager.broadcast_to_space(
+                        space_id,
+                        {
+                            "type": "voice.state_changed",
+                            "space_id": space_id,
+                            "channel_id": channel_id,
+                            "user_id": user.id,
+                            "is_muted": bool(msg.get("is_muted", False)),
+                            "is_deafened": bool(msg.get("is_deafened", False)),
+                            "is_speaking": bool(msg.get("is_speaking", False)),
+                        },
+                    )
+
+            elif msg_type == "voice.signal":
+                space_id = msg.get("space_id")
+                channel_id = msg.get("channel_id")
+                target_user_id = msg.get("target_user_id")
+                signal_data = msg.get("signal")
+                if space_id in subscribed_spaces and target_user_id and signal_data:
+                    await connection_manager.send_to_user(
+                        space_id,
+                        target_user_id,
+                        {
+                            "type": "voice.signal",
+                            "space_id": space_id,
+                            "channel_id": channel_id,
                             "sender_user_id": user.id,
                             "target_user_id": target_user_id,
-                            "transfer_id": transfer_id,
                             "signal": signal_data,
                         },
                     )
@@ -227,5 +482,13 @@ async def websocket_realtime_endpoint(
         for s_id in list(subscribed_spaces):
             try:
                 await presence_service.remove_session(s_id, device_session.id)
+                s_type = subscribed_space_types.get(s_id, "personal")
+                await connection_manager.broadcast_tiered_presence(
+                    space_id=s_id,
+                    user_id=user.id,
+                    display_name=user.display_name,
+                    event_type="presence.leave",
+                    space_type=s_type,
+                )
             except (Exception, asyncio.CancelledError, BaseException):
                 pass

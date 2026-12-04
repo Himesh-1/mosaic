@@ -9,6 +9,10 @@ class SignUploadRequest(BaseModel):
     mime_type: str = Field(..., min_length=3, max_length=100)
     size_bytes: int = Field(..., gt=0, le=52428800)  # Max 50 MB
     client_mutation_id: Optional[str] = None
+    function_id: Optional[str] = None
+    caption: Optional[str] = None
+    is_photographer: Optional[bool] = False
+    author_name: Optional[str] = None
 
 
 class SignUploadResponse(BaseModel):
@@ -22,6 +26,10 @@ class SignUploadResponse(BaseModel):
 class CompleteUploadRequest(BaseModel):
     sha256_hash: Optional[str] = None
     client_mutation_id: Optional[str] = None
+    function_id: Optional[str] = None
+    caption: Optional[str] = None
+    is_photographer: Optional[bool] = None
+    author_name: Optional[str] = None
 
 
 class AssetResponse(BaseModel):
@@ -35,10 +43,18 @@ class AssetResponse(BaseModel):
     storage_key: str
     thumbnail_key: Optional[str] = None
     download_url: Optional[str] = None
+    thumbnail_url: Optional[str] = None
     status: str
     created_at: datetime
     completed_at: Optional[datetime] = None
     uploader: EventActorInfo
+    function_id: Optional[str] = None
+    function_name: Optional[str] = None
+    caption: Optional[str] = None
+    is_photographer: bool = False
+    is_approved_for_wall: bool = True
+    author_name: Optional[str] = None
+    reactions: Dict[str, int] = Field(default_factory=dict)
 
 
 class AssetUrlResponse(BaseModel):

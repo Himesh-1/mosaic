@@ -4,6 +4,10 @@ import React, { useState } from "react";
 import { X, CheckSquare, Plus, Trash2 } from "lucide-react";
 import { Button } from "./Button";
 import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { outboxManager } from "../lib/offline/outbox";
+import { connectivityMonitor } from "../lib/offline/connectivity";
+import { syncEngine } from "../lib/offline/sync-engine";
 
 interface CreateChecklistModalProps {
   isOpen: boolean;
@@ -18,6 +22,7 @@ export const CreateChecklistModal: React.FC<CreateChecklistModalProps> = ({
   spaceId,
   onChecklistCreated,
 }) => {
+  const { user } = useAuth();
   const [title, setTitle] = useState("");
   const [items, setItems] = useState<string[]>(["", ""]);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -63,11 +68,42 @@ export const CreateChecklistModal: React.FC<CreateChecklistModalProps> = ({
 
     try {
       const clientMutationId = `chk-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-      await api.createChecklist(spaceId, {
-        title: title.trim(),
-        items: validItems,
-        client_mutation_id: clientMutationId,
-      });
+      const isOnline = connectivityMonitor.getStatus();
+
+      if (!isOnline) {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: user?.display_name || "You",
+          type: "create_checklist",
+          payload: {
+            title: title.trim(),
+            items: validItems,
+            client_mutation_id: clientMutationId,
+          },
+        });
+      } else {
+        try {
+          await api.createChecklist(spaceId, {
+            title: title.trim(),
+            items: validItems,
+            client_mutation_id: clientMutationId,
+          });
+        } catch {
+          await outboxManager.queueOperation({
+            spaceId,
+            userId: user?.id || "anonymous",
+            userDisplayName: user?.display_name || "You",
+            type: "create_checklist",
+            payload: {
+              title: title.trim(),
+              items: validItems,
+              client_mutation_id: clientMutationId,
+            },
+          });
+        }
+        syncEngine.triggerSync(spaceId).catch(() => {});
+      }
 
       setTitle("");
       setItems(["", ""]);

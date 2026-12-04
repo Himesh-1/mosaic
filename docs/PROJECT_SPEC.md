@@ -137,7 +137,27 @@ A host displays a QR code. Several people join from browsers on phones and lapto
 - Full expense splitting, inventory, maps, games, and AI memory search.
 - End-to-end encrypted group protocol beyond the security baseline defined later.
 - Large-scale public events or thousands of concurrent participants.
-- A social feed, follower graph, advertising, or public discovery.
+- A social feed, follower graph, advertising, or public Space discovery. Stage 5 adds a separate public Event discovery foundation without changing Space privacy.
+
+### Stage 5 — Public Event Discovery Foundation
+
+The Stage 5 product instruction supersedes the original MVP non-goal only for **independent public Events**. A Space remains a private collaboration environment and is never automatically listed as an Event. An Event may exist without a Space or may privately reference one; publishing the Event does not publish or grant access to the Space.
+
+Stage 5 provides organizer-owned Event drafts, edit/publish/unpublish/cancel controls, a public Discover catalog with real search, city/category/date filters and pagination, and shareable public Event detail pages. Public discovery returns only published Events with public visibility. Event dates, location, organizer display name, and status are public; Space membership, messages, assets, activity, Event OS records, and Space identifiers remain private.
+
+Stage 5 did not include Event registration, RSVP, tickets, booking, payment, attendee lists, public Spaces, large-scale event infrastructure, recommendation systems, or GPS-based discovery. Stage 6 supersedes that registration limitation only for free Public Event registration. Featured Events and public Event cover assets are not shown until they have a real designation and public-safe asset delivery path.
+
+### Stage 6 — Event Registration and My Plans
+
+Public Event registration is a separate attendee-to-Event relationship and never reuses Space Event OS RSVP data. Organizers may set registration to disabled, open with automatic confirmation, or approval required. Registration is free, accepts no capacity or payment data, and closes when the Event starts. A user has at most one registration record per Event; cancellation and rejection remain in history and cannot be reopened in this stage.
+
+Attendees can see and cancel only their own pending or confirmed registration before the Event starts. Organizers can review pending requests and cancel active registrations for Events they own. Their attendee list contains display name, status, and registration timestamps only. Public visitors can see registration availability but no attendee records or contact details. Registration does not join an associated Space or reveal its contents. My Plans uses the signed-in user's real registration records, grouped by upcoming, pending, past, and cancelled/rejected state.
+
+### Stage 7 — Event Tickets and Entry Validation
+
+Ticket types, orders, payments, and issued tickets are separate from Event registrations. Organizers can configure INR ticket types with bounded quantities and sales windows; free tickets can be claimed without a payment step. My Plans includes tickets and order history, and Event organizers can validate a signed ticket credential once at entry. Ticket ownership never grants private Space membership.
+
+Paid ticket configuration may be prepared, but paid checkout stays unavailable until Mosaic explicitly selects and configures a provider. No payment success is simulated. Stage 7 does not implement refunds, ticket transfers, fees, tax calculation, seats, or multi-currency settlement. Event registrations retain their Stage 6 policy and lifecycle independently from ticket admission.
 
 ### Phase 2 — Cooperative Web Network
 
@@ -182,6 +202,8 @@ Use these terms consistently in product copy, code, and future specifications.
 | ------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | **Mosaic**          | The overall product/platform.                                                                                         |
 | **Space**           | A private, purpose-bound shared environment created for a real-world group or event.                                  |
+| **Event**           | An independently publishable organized experience that people can discover; it does not make a linked Space public.  |
+| **Organizer**       | The registered account that owns and manages an Event.                                                                |
 | **Member**          | A person who has joined a Space.                                                                                      |
 | **Host**            | The owner/administrator who creates or manages a Space.                                                               |
 | **Artifact**        | Shared content inside a Space: media, file, message, poll, checklist item, plan, or later an expense/location/memory. |

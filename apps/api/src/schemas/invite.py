@@ -24,6 +24,11 @@ class InviteResponse(BaseModel):
     is_valid: bool
 
 
+class InviteListResponse(BaseModel):
+    invites: list[InviteResponse]
+    total_count: int
+
+
 class InvitePreviewResponse(BaseModel):
     space_id: str
     space_title: str
@@ -36,8 +41,14 @@ class InvitePreviewResponse(BaseModel):
     member_count: int
     is_valid: bool
     status_reason: Optional[str] = None  # "active", "expired", "revoked", "max_uses_reached"
+    custom_slug: Optional[str] = None
+    entry_pin: Optional[str] = None
+    event_type: Optional[str] = "gathering"
+    sponsors: Optional[list] = None
+    token: Optional[str] = None
 
 
 class JoinSpaceRequest(BaseModel):
     display_name: Optional[str] = Field(None, description="Display name required if joining as a guest/unauthenticated")
     device_label: Optional[str] = None
+    role_tag: Optional[str] = Field(None, description="Attendee role badge, e.g. Hacker, Mentor, Judge, Team Bride")

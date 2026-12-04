@@ -51,6 +51,10 @@ htmlcov/
 coverage/
 .vitest_cache/
 test-results/
+playwright-report/
+
+# Local Storage / Uploads
+.storage/
 
 # OS / IDE
 .DS_Store

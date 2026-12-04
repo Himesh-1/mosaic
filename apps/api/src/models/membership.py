@@ -21,6 +21,7 @@ class Membership(Base):
     space_id: Mapped[str] = mapped_column(String(36), ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(50), default="member", nullable=False)  # host, curator, member
+    role_tag: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # Attendee badge, e.g. "Hacker", "Mentor", "Organizer", "Team Bride"
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     notification_preferences: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

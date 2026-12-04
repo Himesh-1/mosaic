@@ -14,12 +14,15 @@ import {
 import { Button } from "./Button";
 import { api } from "../lib/api";
 
+import { PartyMeshPeerDiagnostics } from "@mosaic/contracts";
+
 interface DiagnosticsModalProps {
   isOpen: boolean;
   onClose: () => void;
   spaceId: string;
   connectionStatus: "connected" | "reconnecting" | "offline";
   latestSequence: number;
+  peerDiagnostics?: PartyMeshPeerDiagnostics[];
 }
 
 export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
@@ -28,6 +31,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
   spaceId,
   connectionStatus,
   latestSequence,
+  peerDiagnostics = [],
 }) => {
   const [iceServers, setIceServers] = useState<string[]>([]);
   const [isCheckingIce, setIsCheckingIce] = useState(false);
@@ -293,6 +297,113 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
                   : "No ICE servers available."}
               </div>
             )}
+          </div>
+
+          {/* PartyMesh Peer Network */}
+          <div
+            style={{
+              padding: "12px 14px",
+              borderRadius: "var(--mosaic-radius-md)",
+              backgroundColor: "var(--mosaic-color-surface-subtle)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: "8px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <Activity size={18} color="var(--mosaic-color-brand-primary)" />
+                <div style={{ fontSize: "0.875rem", fontWeight: 700 }}>
+                  PartyMesh Direct Links
+                </div>
+              </div>
+              <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--mosaic-color-text-secondary)" }}>
+                {peerDiagnostics.filter((p) => p.presence === "directly_connected" || p.presence === "relay_connected").length} / 4 Bounded
+              </div>
+            </div>
+
+            {peerDiagnostics.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {peerDiagnostics.map((peer) => (
+                  <div
+                    key={peer.peer_user_id}
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: "var(--mosaic-radius-sm)",
+                      backgroundColor: "var(--mosaic-color-surface-base)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      fontSize: "0.75rem",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700 }}>{peer.display_name}</div>
+                      <div style={{ color: "var(--mosaic-color-text-secondary)", fontSize: "0.6875rem" }}>
+                        ICE: {peer.ice_candidate_type || "unknown"} ({peer.ice_connection_state})
+                        {peer.latency_ms !== undefined ? ` • ${peer.latency_ms}ms` : ""}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "9999px",
+                        fontSize: "0.6875rem",
+                        fontWeight: 700,
+                        backgroundColor:
+                          peer.presence === "directly_connected"
+                            ? "rgba(16, 185, 129, 0.15)"
+                            : peer.presence === "relay_connected"
+                              ? "rgba(59, 130, 246, 0.15)"
+                              : "rgba(156, 163, 175, 0.15)",
+                        color:
+                          peer.presence === "directly_connected"
+                            ? "var(--mosaic-color-status-success)"
+                            : peer.presence === "relay_connected"
+                              ? "var(--mosaic-color-brand-primary)"
+                              : "var(--mosaic-color-text-secondary)",
+                      }}
+                    >
+                      {peer.presence.replace("_", " ")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: "0.75rem", color: "var(--mosaic-color-text-secondary)" }}>
+                No active WebRTC peer connections. Automatically connects with Space participants within the bounded connection limit.
+              </div>
+            )}
+          </div>
+
+          {/* PocketLAN / Offline Hotspot Mesh */}
+          <div
+            style={{
+              padding: "12px 14px",
+              borderRadius: "var(--mosaic-radius-md)",
+              backgroundColor: "var(--mosaic-color-surface-subtle)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                marginBottom: "6px",
+              }}
+            >
+              <Wifi size={18} color="var(--mosaic-color-status-success)" />
+              <div style={{ fontSize: "0.875rem", fontWeight: 700 }}>
+                PocketLAN Offline Hotspot Mesh
+              </div>
+            </div>
+            <div style={{ fontSize: "0.75rem", color: "var(--mosaic-color-text-secondary)", lineHeight: 1.4 }}>
+              Zero-internet fallback: When connected to a phone hotspot or local Wi-Fi without WAN connectivity, Mosaic peers exchange encrypted timeline changes and transfers via direct LAN DataChannels and IndexedDB sync.
+            </div>
           </div>
 
           {/* Action button */}

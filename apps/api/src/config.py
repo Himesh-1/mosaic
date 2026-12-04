@@ -30,6 +30,9 @@ class Settings(BaseSettings):
 
     # Session & Cookies
     SESSION_SECRET: str = "dev-session-secret-change-me-in-production-at-least-32-chars"
+    # Ticket credentials use a separate stable key when configured. Local development
+    # falls back to a domain-separated key derived from SESSION_SECRET.
+    TICKET_SIGNING_SECRET: Optional[str] = None
     SESSION_COOKIE_NAME: str = "mosaic_session"
     COOKIE_DOMAIN: Optional[str] = None
     COOKIE_SECURE: bool = False

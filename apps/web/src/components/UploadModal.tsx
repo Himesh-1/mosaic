@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { X, UploadCloud, File, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "./Button";
 import { api } from "../lib/api";
@@ -23,7 +23,29 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [weddingFunctions, setWeddingFunctions] = useState<any[]>([]);
+  const [selectedFunctionId, setSelectedFunctionId] = useState<string>("");
+  const [caption, setCaption] = useState<string>("");
+  const [isPhotographer, setIsPhotographer] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isOpen || !spaceId) return;
+    api.getWeddingFunctions(spaceId).then((res) => {
+      setWeddingFunctions(res.functions || []);
+    }).catch(() => {});
+  }, [isOpen, spaceId]);
+
+  useEffect(() => {
+    if (!isOpen || isUploading) return;
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [isOpen, isUploading, onClose]);
 
   if (!isOpen) return null;
 
@@ -62,6 +84,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         mime_type: selectedFile.type || "application/octet-stream",
         size_bytes: selectedFile.size,
         client_mutation_id: signMutationId,
+        function_id: selectedFunctionId || undefined,
+        caption: caption.trim() || undefined,
+        is_photographer: isPhotographer,
       });
 
       setProgressPct(20);
@@ -108,6 +133,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       // 3. Complete Upload
       await api.completeUpload(spaceId, signData.asset_id, {
         client_mutation_id: completeMutationId,
+        function_id: selectedFunctionId || undefined,
+        caption: caption.trim() || undefined,
+        is_photographer: isPhotographer,
       });
 
       setProgressPct(100);
@@ -281,6 +309,100 @@ export const UploadModal: React.FC<UploadModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Wedding Function & Caption Tagging */}
+          {weddingFunctions.length > 0 && selectedFile && (
+            <div
+              style={{
+                marginBottom: "var(--mosaic-space-4)",
+                padding: "12px",
+                borderRadius: "var(--mosaic-radius-md)",
+                backgroundColor: "var(--mosaic-color-surface-subtle)",
+                border: "1px solid var(--mosaic-color-border-subtle)",
+              }}
+            >
+              <label
+                style={{
+                  display: "block",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  marginBottom: "6px",
+                  color: "var(--mosaic-color-text-primary)",
+                }}
+              >
+                Ceremony / Function
+              </label>
+              <select
+                value={selectedFunctionId}
+                onChange={(e) => setSelectedFunctionId(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  borderRadius: "var(--mosaic-radius-sm)",
+                  border: "1px solid var(--mosaic-color-border-subtle)",
+                  backgroundColor: "var(--mosaic-color-surface-base)",
+                  color: "var(--mosaic-color-text-primary)",
+                  fontSize: "0.875rem",
+                  marginBottom: "10px",
+                }}
+              >
+                <option value="">General / All Moments</option>
+                {weddingFunctions.map((wf) => (
+                  <option key={wf.id} value={wf.id}>
+                    {wf.name}
+                  </option>
+                ))}
+              </select>
+
+              <label
+                style={{
+                  display: "block",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  marginBottom: "6px",
+                  color: "var(--mosaic-color-text-primary)",
+                }}
+              >
+                Caption or Memory Note
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Sangeet family dance, Haldi laughter..."
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: "var(--mosaic-radius-sm)",
+                  border: "1px solid var(--mosaic-color-border-subtle)",
+                  backgroundColor: "var(--mosaic-color-surface-base)",
+                  color: "var(--mosaic-color-text-primary)",
+                  fontSize: "0.875rem",
+                  marginBottom: "8px",
+                }}
+              />
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  fontSize: "0.8125rem",
+                  color: "var(--mosaic-color-text-secondary)",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isPhotographer}
+                  onChange={(e) => setIsPhotographer(e.target.checked)}
+                  style={{ accentColor: "var(--mosaic-color-brand-primary)" }}
+                />
+                <span>Tag as Official Photographer shot</span>
+              </label>
+            </div>
+          )}
 
           {/* Progress Bar */}
           {isUploading && (

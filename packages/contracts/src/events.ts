@@ -1,5 +1,7 @@
 export type ActivityEventType =
   | "space.updated"
+  | "space.created"
+  | "space.reopened"
   | "membership.joined"
   | "membership.left"
   | "membership.removed"
@@ -7,9 +9,16 @@ export type ActivityEventType =
   | "artifact.created"
   | "artifact.updated"
   | "artifact.deleted"
+  | "message.updated"
+  | "message.deleted"
+  | "reaction.created"
+  | "reaction.deleted"
+  | "announcement.created"
+  | "decision.recorded"
   | "poll.voted"
   | "poll.closed"
   | "checklist.item_updated"
+  | "checklist.updated"
   | "asset.ready"
   | "asset.failed"
   | "transfer.created"
@@ -45,6 +54,8 @@ export type RealtimeClientMessage =
     }
   | { type: "subscribe"; space_id: string; after_sequence?: number }
   | { type: "presence.heartbeat"; space_id: string }
+  | { type: "typing.start"; space_id: string }
+  | { type: "typing.stop"; space_id: string }
   | {
       type: "peer.offer";
       connection_id: string;

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -82,6 +82,11 @@ async def preview_invite(
         member_count=member_count,
         is_valid=is_valid,
         status_reason=status_reason,
+        custom_slug=getattr(invite.space, "custom_slug", None),
+        entry_pin=getattr(invite.space, "entry_pin", None),
+        event_type=getattr(invite.space, "event_type", "gathering"),
+        sponsors=getattr(invite.space, "sponsors", []) or [],
+        token=token,
     )
 
 
@@ -166,15 +171,48 @@ async def join_space(
     role = invite.role_on_join
     if existing_membership:
         role = existing_membership.role
+        if payload.role_tag and not existing_membership.role_tag:
+            existing_membership.role_tag = payload.role_tag.strip()
+            db.add(existing_membership)
+            await db.commit()
     else:
-        # Create membership and increment uses
+        # Atomic check and increment to eliminate concurrent join race conditions
+        if invite.max_uses is not None:
+            upd_stmt = (
+                update(Invite)
+                .where(
+                    Invite.id == invite.id,
+                    Invite.uses_count < invite.max_uses,
+                    Invite.revoked_at.is_(None),
+                )
+                .values(uses_count=Invite.uses_count + 1)
+            )
+            upd_res = await db.execute(upd_stmt)
+            if upd_res.rowcount == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This Space has reached its invite limit.",
+                )
+        else:
+            upd_stmt = (
+                update(Invite)
+                .where(Invite.id == invite.id, Invite.revoked_at.is_(None))
+                .values(uses_count=Invite.uses_count + 1)
+            )
+            upd_res = await db.execute(upd_stmt)
+            if upd_res.rowcount == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This invite is no longer active.",
+                )
+
         new_membership = Membership(
             space_id=invite.space_id,
             user_id=user.id,
             role=invite.role_on_join,
+            role_tag=payload.role_tag.strip() if payload.role_tag else None,
         )
         db.add(new_membership)
-        invite.uses_count += 1
 
         # Record Activity Event
         event = await record_activity_event(
@@ -185,6 +223,7 @@ async def join_space(
             payload={
                 "display_name": user.display_name,
                 "role": invite.role_on_join,
+                "role_tag": payload.role_tag.strip() if payload.role_tag else None,
                 "is_guest": user.is_guest,
             },
         )

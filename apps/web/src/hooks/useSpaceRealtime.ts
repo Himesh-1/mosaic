@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ActivityEventResponse } from "@mosaic/contracts";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { eventsRepo } from "../lib/offline/repositories/events-repo";
+import { checkpointsRepo } from "../lib/offline/repositories/checkpoints-repo";
 
 export type ConnectionStatus = "connected" | "reconnecting" | "offline";
 
@@ -12,6 +15,7 @@ interface UseSpaceRealtimeOptions {
   initialEvents?: ActivityEventResponse[];
   onEventReceived?: (event: ActivityEventResponse) => void;
   onRawMessageReceived?: (msg: any) => void;
+  enabled?: boolean;
 }
 
 export function useSpaceRealtime({
@@ -19,7 +23,9 @@ export function useSpaceRealtime({
   initialEvents = [],
   onEventReceived,
   onRawMessageReceived,
+  enabled = true,
 }: UseSpaceRealtimeOptions) {
+  const queryClient = useQueryClient();
   const { session, isLoading: isAuthLoading } = useAuth();
   const [events, setEvents] = useState<ActivityEventResponse[]>(initialEvents);
   const [connectionStatus, setConnectionStatus] =
@@ -30,6 +36,8 @@ export function useSpaceRealtime({
     }
     return 0;
   });
+  const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const typingTimeoutsRef = useRef<Map<string, NodeJS.Timeout>>(new Map());
 
   const wsRef = useRef<WebSocket | null>(null);
   const heartbeatIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -54,26 +62,52 @@ export function useSpaceRealtime({
   }, []);
 
   // Merge helper: deduplicates by event_id, sorts by sequence ASC
-  const mergeEvents = useCallback((newEvents: ActivityEventResponse[]) => {
-    if (newEvents.length === 0) return;
+  const mergeEvents = useCallback(
+    (newEvents: ActivityEventResponse[]) => {
+      if (newEvents.length === 0) return;
 
-    setEvents((prev) => {
-      const map = new Map<string, ActivityEventResponse>();
-      prev.forEach((e) => map.set(e.event_id, e));
-      newEvents.forEach((e) => map.set(e.event_id, e));
+      setEvents((prev) => {
+        const map = new Map<string, ActivityEventResponse>();
+        prev.forEach((e) => map.set(e.event_id, e));
+        newEvents.forEach((e) => map.set(e.event_id, e));
 
-      const merged = Array.from(map.values()).sort(
-        (a, b) => a.sequence - b.sequence,
-      );
-      const maxSeq = merged.length > 0 ? merged[merged.length - 1].sequence : 0;
-      setLatestSequence(maxSeq);
-      return merged;
-    });
-  }, []);
+        const merged = Array.from(map.values()).sort(
+          (a, b) => a.sequence - b.sequence,
+        );
+        const maxSeq =
+          merged.length > 0 ? merged[merged.length - 1].sequence : 0;
+        setLatestSequence(maxSeq);
+        return merged;
+      });
+
+      // Durably cache events to IndexedDB
+      if (spaceId) {
+        eventsRepo.saveEvents(spaceId, newEvents).catch(() => {});
+        const maxSeq = Math.max(...newEvents.map((e) => e.sequence), 0);
+        if (maxSeq > 0) {
+          checkpointsRepo.updateCheckpoint(spaceId, maxSeq).catch(() => {});
+        }
+      }
+    },
+    [spaceId],
+  );
+
+  // Load cached events from IndexedDB on initial mount
+  useEffect(() => {
+    if (!spaceId) return;
+    eventsRepo
+      .getEvents(spaceId)
+      .then((cached) => {
+        if (cached && cached.length > 0) {
+          mergeEvents(cached);
+        }
+      })
+      .catch(() => {});
+  }, [spaceId, mergeEvents]);
 
   // Catch up from REST API
   const performCatchup = useCallback(async () => {
-    if (!spaceId) return;
+    if (!spaceId || !enabled) return;
     try {
       const feed = await api.getActivity(
         spaceId,
@@ -82,14 +116,27 @@ export function useSpaceRealtime({
       );
       if (feed.events && feed.events.length > 0) {
         mergeEvents(feed.events);
+        // Invalidate domain caches on catchup to ensure UI is fresh
+        queryClient.invalidateQueries({ queryKey: ["artifacts", spaceId] });
+        queryClient.invalidateQueries({ queryKey: ["polls", spaceId] });
+        queryClient.invalidateQueries({ queryKey: ["checklists", spaceId] });
+        queryClient.invalidateQueries({ queryKey: ["members", spaceId] });
+        queryClient.invalidateQueries({ queryKey: ["assets", spaceId] });
       }
     } catch {
       // Ignored
     }
-  }, [spaceId, mergeEvents]);
+  }, [spaceId, mergeEvents, queryClient, enabled]);
 
   useEffect(() => {
-    if (!spaceId || typeof window === "undefined") return;
+    if (!spaceId || typeof window === "undefined" || !enabled) {
+      if (!enabled) setConnectionStatus("offline");
+      return;
+    }
+    if (spaceId === "demo") {
+      setConnectionStatus("connected");
+      return;
+    }
 
     let isUnmounted = false;
 
@@ -218,6 +265,26 @@ export function useSpaceRealtime({
               return;
             }
 
+            if (msg.type === "typing.started" && msg.display_name) {
+              const name = msg.display_name;
+              setTypingUsers((prev) => Array.from(new Set([...prev, name])));
+              if (typingTimeoutsRef.current.has(name)) {
+                clearTimeout(typingTimeoutsRef.current.get(name)!);
+              }
+              const timeout = setTimeout(() => {
+                setTypingUsers((prev) => prev.filter((u) => u !== name));
+                typingTimeoutsRef.current.delete(name);
+              }, 4000);
+              typingTimeoutsRef.current.set(name, timeout);
+            } else if (msg.type === "typing.stopped" && msg.display_name) {
+              const name = msg.display_name;
+              if (typingTimeoutsRef.current.has(name)) {
+                clearTimeout(typingTimeoutsRef.current.get(name)!);
+                typingTimeoutsRef.current.delete(name);
+              }
+              setTypingUsers((prev) => prev.filter((u) => u !== name));
+            }
+
             if (onRawMessageReceivedRef.current) {
               onRawMessageReceivedRef.current(msg);
             }
@@ -236,6 +303,20 @@ export function useSpaceRealtime({
               mergeEvents([activityEvent]);
               if (onEventReceivedRef.current) {
                 onEventReceivedRef.current(activityEvent);
+              }
+              // Invalidate domain caches based on event type
+              if (msg.type?.startsWith("poll.")) {
+                queryClient.invalidateQueries({ queryKey: ["polls", spaceId] });
+              } else if (msg.type?.startsWith("checklist.")) {
+                queryClient.invalidateQueries({ queryKey: ["checklists", spaceId] });
+              } else if (msg.type?.startsWith("member.")) {
+                queryClient.invalidateQueries({ queryKey: ["members", spaceId] });
+              } else if (msg.type?.startsWith("asset.") || msg.type === "media.uploaded") {
+                queryClient.invalidateQueries({ queryKey: ["assets", spaceId] });
+              } else if (msg.type?.startsWith("channel") || msg.type === "team.created") {
+                queryClient.invalidateQueries({ queryKey: ["channel-messages", spaceId] });
+                queryClient.invalidateQueries({ queryKey: ["space-channels", spaceId] });
+                queryClient.invalidateQueries({ queryKey: ["space-teams", spaceId] });
               }
             }
           } catch {
@@ -290,7 +371,7 @@ export function useSpaceRealtime({
       }
     };
 
-    performCatchup();
+    // Only initiate connection; ws.onopen performs the catch-up request
     connect();
 
     return () => {
@@ -311,7 +392,24 @@ export function useSpaceRealtime({
         }
       }
     };
-  }, [spaceId, isAuthLoading, performCatchup, mergeEvents, session?.token, session?.id]);
+  }, [
+    spaceId,
+    enabled,
+    isAuthLoading,
+    session?.token,
+    session?.id,
+    mergeEvents,
+    performCatchup,
+    queryClient,
+  ]);
+
+  const startTyping = useCallback(() => {
+    sendWebSocketMessage({ type: "typing.start", space_id: spaceId });
+  }, [sendWebSocketMessage, spaceId]);
+
+  const stopTyping = useCallback(() => {
+    sendWebSocketMessage({ type: "typing.stop", space_id: spaceId });
+  }, [sendWebSocketMessage, spaceId]);
 
   return {
     events,
@@ -319,5 +417,8 @@ export function useSpaceRealtime({
     latestSequence,
     refreshCatchup: performCatchup,
     sendWebSocketMessage,
+    startTyping,
+    stopTyping,
+    typingUsers,
   };
 }

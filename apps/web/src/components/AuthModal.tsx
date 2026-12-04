@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   X,
-  Sparkles,
   User as UserIcon,
   Lock,
   Mail,
@@ -11,6 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Button } from "./Button";
+import { MosaicLogo } from "./MosaicLogo";
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -28,6 +28,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const [deviceLabel, setDeviceLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setTab("login");
+      setError(null);
+      setPassword("");
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -74,6 +93,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      className="modal-backdrop"
       style={{
         position: "fixed",
         inset: 0,
@@ -81,8 +101,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: "rgba(28, 30, 27, 0.45)",
-        backdropFilter: "blur(4px)",
         padding: "var(--mosaic-space-4)",
       }}
       onClick={(e) => {
@@ -90,12 +108,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       }}
     >
       <div
+        className="modal-container"
         style={{
           width: "100%",
           maxWidth: "440px",
           backgroundColor: "var(--mosaic-color-surface-base)",
-          borderRadius: "var(--mosaic-radius-lg)",
-          boxShadow: "var(--mosaic-shadow-lg)",
+          borderRadius: "var(--mosaic-radius-xl)",
+          boxShadow: "var(--mosaic-shadow-xl)",
           border: "1px solid var(--mosaic-color-border-subtle)",
           overflow: "hidden",
         }}
@@ -110,11 +129,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
             borderBottom: "1px solid var(--mosaic-color-border-subtle)",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <Sparkles size={20} color="var(--mosaic-color-brand-primary)" />
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <MosaicLogo size={28} />
             <h2
               id="auth-modal-title"
-              style={{ fontSize: "1.125rem", fontWeight: 700 }}
+              style={{
+                fontSize: "1.125rem",
+                fontWeight: 700,
+                color: "var(--mosaic-color-text-primary)",
+                margin: 0,
+              }}
             >
               {tab === "login"
                 ? "Welcome back"
@@ -124,13 +148,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
             </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            style={{
-              padding: "4px",
-              borderRadius: "var(--mosaic-radius-sm)",
-              color: "var(--mosaic-color-text-secondary)",
-            }}
+            className="modal-close-button"
           >
             <X size={20} />
           </button>
@@ -140,43 +161,46 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         <div
           style={{
             display: "flex",
+            padding: "6px",
+            gap: "4px",
             borderBottom: "1px solid var(--mosaic-color-border-subtle)",
             backgroundColor: "var(--mosaic-color-surface-subtle)",
           }}
         >
-          {(["login", "register", "guest"] as TabMode[]).map((t) => (
-            <button
-              key={t}
-              onClick={() => {
-                setTab(t);
-                setError(null);
-              }}
-              style={{
-                flex: 1,
-                padding: "12px 8px",
-                fontSize: "0.875rem",
-                fontWeight: tab === t ? 700 : 500,
-                color:
-                  tab === t
-                    ? "var(--mosaic-color-brand-primary)"
+          {(["login", "register", "guest"] as TabMode[]).map((t) => {
+            const active = tab === t;
+            return (
+              <button
+                type="button"
+                key={t}
+                onClick={() => {
+                  setTab(t);
+                  setError(null);
+                }}
+                style={{
+                  flex: 1,
+                  padding: "9px 8px",
+                  borderRadius: "var(--mosaic-radius-sm)",
+                  fontSize: "0.875rem",
+                  fontWeight: active ? 700 : 500,
+                  color: active
+                    ? "var(--mosaic-color-text-primary)"
                     : "var(--mosaic-color-text-secondary)",
-                borderBottom:
-                  tab === t
-                    ? "2px solid var(--mosaic-color-brand-primary)"
-                    : "none",
-                backgroundColor:
-                  tab === t
+                  backgroundColor: active
                     ? "var(--mosaic-color-surface-base)"
                     : "transparent",
-              }}
-            >
-              {t === "login"
-                ? "Sign in"
-                : t === "register"
-                  ? "Register"
-                  : "Guest"}
-            </button>
-          ))}
+                  boxShadow: active ? "var(--mosaic-shadow-sm)" : "none",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                {t === "login"
+                  ? "Sign in"
+                  : t === "register"
+                    ? "Register"
+                    : "Guest"}
+              </button>
+            );
+          })}
         </div>
 
         {/* Form Body */}
@@ -225,23 +249,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                     top: "50%",
                     transform: "translateY(-50%)",
                     color: "var(--mosaic-color-text-muted)",
+                    pointerEvents: "none",
                   }}
                 />
                 <input
                   id="auth-display-name"
+                  name="display_name"
                   type="text"
                   required
                   placeholder="e.g. Asha Kumar"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  style={{
-                    width: "100%",
-                    padding: "10px 12px 10px 38px",
-                    borderRadius: "var(--mosaic-radius-md)",
-                    border: "1px solid var(--mosaic-color-border-subtle)",
-                    backgroundColor: "var(--mosaic-color-surface-base)",
-                    boxSizing: "border-box",
-                  }}
+                  className="mosaic-field"
+                  style={{ paddingLeft: "38px" }}
                 />
               </div>
             </div>
@@ -272,23 +292,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                       top: "50%",
                       transform: "translateY(-50%)",
                       color: "var(--mosaic-color-text-muted)",
+                      pointerEvents: "none",
                     }}
                   />
                   <input
                     id="auth-email"
+                    name="email"
                     type="email"
                     required
                     placeholder="you@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px 10px 38px",
-                      borderRadius: "var(--mosaic-radius-md)",
-                      border: "1px solid var(--mosaic-color-border-subtle)",
-                      backgroundColor: "var(--mosaic-color-surface-base)",
-                      boxSizing: "border-box",
-                    }}
+                    className="mosaic-field"
+                    style={{ paddingLeft: "38px" }}
                   />
                 </div>
               </div>
@@ -315,24 +331,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                       top: "50%",
                       transform: "translateY(-50%)",
                       color: "var(--mosaic-color-text-muted)",
+                      pointerEvents: "none",
                     }}
                   />
                   <input
                     id="auth-password"
+                    name="password"
                     type="password"
                     required
                     minLength={tab === "register" ? 8 : undefined}
-                    placeholder={tab === "register" ? "At least 8 characters" : "Your password"}
+                    placeholder={
+                      tab === "register"
+                        ? "At least 8 characters"
+                        : "Your password"
+                    }
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    style={{
-                      width: "100%",
-                      padding: "10px 12px 10px 38px",
-                      borderRadius: "var(--mosaic-radius-md)",
-                      border: "1px solid var(--mosaic-color-border-subtle)",
-                      backgroundColor: "var(--mosaic-color-surface-base)",
-                      boxSizing: "border-box",
-                    }}
+                    className="mosaic-field"
+                    style={{ paddingLeft: "38px" }}
                   />
                 </div>
               </div>
@@ -362,22 +378,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                   top: "50%",
                   transform: "translateY(-50%)",
                   color: "var(--mosaic-color-text-muted)",
+                  pointerEvents: "none",
                 }}
               />
               <input
                 id="auth-device-label"
+                name="device_label"
                 type="text"
                 placeholder="e.g. My Phone, Work Laptop"
                 value={deviceLabel}
                 onChange={(e) => setDeviceLabel(e.target.value)}
-                style={{
-                  width: "100%",
-                  padding: "10px 12px 10px 38px",
-                  borderRadius: "var(--mosaic-radius-md)",
-                  border: "1px solid var(--mosaic-color-border-subtle)",
-                  backgroundColor: "var(--mosaic-color-surface-base)",
-                  boxSizing: "border-box",
-                }}
+                className="mosaic-field"
+                style={{ paddingLeft: "38px" }}
               />
             </div>
           </div>

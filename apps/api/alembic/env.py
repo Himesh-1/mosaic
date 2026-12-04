@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 
 from apps.api.src.config import get_settings
 from apps.api.src.database import Base
-from apps.api.src.models import User, DeviceSession, MutationReceipt
+from apps.api.src.models import *
 
 config = context.config
 

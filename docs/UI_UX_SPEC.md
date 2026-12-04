@@ -87,44 +87,44 @@ Support both portrait and landscape. Never require hover to discover an essentia
 
 ```text
 Mosaic
-├── Public / account area
-│   ├── Landing
-│   ├── Sign in / Create account
-│   ├── Join invitation
-│   ├── Create Space
-│   └── My Spaces
+├── Global application shell
+│   ├── Home / authenticated overview
+│   ├── My Spaces (active and completed Spaces)
+│   ├── Create (choose Space or public Event)
+│   ├── Discover (public Events)
+│   ├── My Plans (the signed-in user's Public Event registrations)
+│   ├── Profile & account (identity and sign-out)
+│   └── QuickDrop (standalone sharing utility)
+├── Join invitation (token / QR link)
 │
 └── Space
-    ├── Home (Activity)
-    ├── Chat
-    ├── Gallery
-    ├── Organize
-    │   ├── Polls
-    │   └── Checklists
-    ├── People
-    ├── Share (action sheet, not a permanent destination)
-    └── Space settings / Complete Space
+    ├── Overview (activity)
+    ├── Chat & Collaboration (chat, polls, decisions, checklists, Q&A)
+    ├── Events & Activities (Event OS, trivia, games, expo, sponsors, focus, Orchestra)
+    ├── Logistics & Money (food runs, bill splitting)
+    ├── Media & Sharing (gallery, uploads, Space share action)
+    ├── Memory & Intelligence (Recall and exports)
+    ├── People & Management (members, invitations, settings, lifecycle)
+    └── Stage projector (specialized route)
 ```
 
 ### 5.2 Navigation model
 
-Use the same conceptual destinations across viewports.
+Global navigation uses the existing Home route and real Space data. My Spaces links to the active Space list; completed Spaces remain available from the same overview. Create opens a choice between a private Space and a public Event. Discover opens the public Event catalog. My Plans shows the signed-in user's real Public Event registrations. Profile & account exposes current identity and sign-out only; do not imply unsupported preferences or session-management controls. QuickDrop remains a separate utility.
 
-| Destination | Icon concept     | Purpose                                       |
-| ----------- | ---------------- | --------------------------------------------- |
-| Home        | Mosaic tile/home | Live shared activity and orientation          |
-| Chat        | Speech bubble    | Conversation view                             |
-| Gallery     | Image stack      | Shared photos and files                       |
-| Organize    | Check-circle     | Polls and checklists                          |
-| People      | Group            | Members, presence, invitations, host controls |
+Inside a Space, the desktop sidebar presents the seven workflow groups above. Overview is a direct destination; the other group headings expand or collapse their existing feature links. The selected feature's group opens on direct load and when it is selected, and users may keep multiple groups open. Tablet keeps the sidebar at a narrower width with the same disclosures so the main content retains usable space. The phone bottom bar keeps Activity, Chat, Share, QuickDrop, and More available; More opens a grouped disclosure sheet rather than repeating every feature in one long list. QuickDrop and the projector remain standalone destinations. Space selection is reflected in the `tab` query parameter so refresh and browser history preserve navigation. Missing or invalid values safely resolve to Overview while retaining unrelated query parameters.
 
-**Desktop:** left sidebar contains Space identity and destinations. The top bar contains Space switcher/back navigation, connectivity status, and profile menu.
-
-**Phone:** primary destinations use a bottom navigation with Home, Chat, Gallery, Organize, and People. The Share action is a central raised action button or persistent compact button above the bar; do not sacrifice a core destination for it.
+Space Overview prioritizes the latest announcement, open polls and checklist tasks, future schedule entries, recent media, and the newest activity events. It uses the existing Space data sources, shows loading and retryable error states instead of false empty states, and keeps connection diagnostics in the Space header/options rather than repeating technical status in the dashboard.
 
 ### 5.3 Navigation rules
 
 - The current Space name is always available in the header or sidebar.
+- Keep global navigation visually and structurally distinct from Space sections.
+- Discover is a working destination backed by published public Event records; it never lists Spaces. My Plans opens the signed-in user's registration list and shows an account prompt for visitors who are signed out or using a guest session.
+- Keep all implemented Space features reachable from their grouped section, on desktop and phone.
+- Keep group disclosures keyboard-operable with `aria-expanded` and a visible focus state; the selected destination stays highlighted when its group is open.
+- Keep Overview focused on a small, current snapshot; feature interfaces remain in their existing destinations.
+- Preserve legacy Space URLs; a missing `tab` parameter opens Overview.
 - Preserve scroll position and selected filter when switching between destinations within a Space.
 - Back from a deep view returns to the relevant Space destination, not an arbitrary browser history state.
 - The Space’s status (`Active`, `Completing`, `Completed`) changes the header and allowed actions consistently.
@@ -170,7 +170,7 @@ The people rail is hidden at lower desktop widths and can be toggled. It is supp
 │                               │
 │                       [＋]    │
 ├──────────────────────────────┤
-│ Home  Chat  Gallery Organize People │
+│ Activity Chat Share QuickDrop More │
 └──────────────────────────────┘
 ```
 
@@ -189,9 +189,9 @@ The floating/share control must not cover important content or browser UI. On sm
 
 ### 7.1 Visual direction
 
-The visual system should evoke a mosaic without literal tile overload: soft neutral surfaces, one vivid “shared energy” accent, subtle layered shapes, and real member/media content as the primary color.
+The visual system uses a calm, cool-neutral foundation with Mosaic’s established indigo identity. Indigo makes actions and navigation easy to recognize across public event surfaces and private Spaces; lavender adds a restrained secondary accent. Mint, coral, and amber are reserved for meaningful content or status cues. Real people, event artwork, and shared media provide most of the visual variety.
 
-Avoid dark cyber-network visuals, gradient overload, and generic corporate blue dashboards.
+Use solid surfaces, clear borders, and modest elevation as the default. Keep gradients to small, purposeful brand or event artwork accents. Avoid routine glow, glass blur, decorative background gradients, and color-only status indicators.
 
 ### 7.2 Color tokens
 
@@ -199,22 +199,22 @@ Use semantic tokens in code, not raw color values. The initial palette below is 
 
 | Token            | Light value | Use                                     |
 | ---------------- | ----------- | --------------------------------------- |
-| `surface.canvas` | `#F7F7F4`   | App background                          |
+| `surface.canvas` | `#F4F5F9`   | App background                          |
 | `surface.base`   | `#FFFFFF`   | Cards, sheets, inputs                   |
-| `surface.subtle` | `#EEF0EB`   | Quiet sections, active hover background |
-| `text.primary`   | `#1C1E1B`   | Main text                               |
-| `text.secondary` | `#62675F`   | Supporting text                         |
-| `border.subtle`  | `#DCE0D8`   | Low-emphasis dividers                   |
-| `brand.primary`  | `#246A5A`   | Main action, links, selected navigation |
-| `brand.strong`   | `#155142`   | Hover/pressed brand state               |
-| `accent.sun`     | `#F3B63A`   | Warm highlight, limited use             |
-| `accent.lilac`   | `#7667B4`   | Media/memory accents, limited use       |
-| `status.success` | `#217A4B`   | Confirmed/success                       |
-| `status.warning` | `#9A6500`   | Queued/attention                        |
+| `surface.subtle` | `#F1F3F9`   | Quiet sections and hover surfaces       |
+| `text.primary`   | `#0F172A`   | Main text                               |
+| `text.secondary` | `#475569`   | Supporting text                         |
+| `border.subtle`  | `#E2E8F0`   | Low-emphasis dividers                   |
+| `brand.primary`  | `#4F46E5`   | Main action, links, selected navigation |
+| `brand.strong`   | `#3525CD`   | Hover/pressed brand state               |
+| `accent.sun`     | `#F59E0B`   | Warm highlight, limited use             |
+| `accent.lilac`   | `#8127CF`   | Media/memory accents, limited use       |
+| `status.success` | `#15803D`   | Confirmed/success                       |
+| `status.warning` | `#A16207`   | Queued/attention                        |
 | `status.danger`  | `#B42318`   | Failed/destructive                      |
-| `status.info`    | `#3167A7`   | Informational states                    |
+| `status.info`    | `#1D4ED8`   | Informational states                    |
 
-Dark mode is desirable but not an MVP blocker. If included, every semantic token must receive a tested dark equivalent; never invert raw colors mechanically.
+These values are implemented in `apps/web/src/styles/tokens.css`. Keep the semantic token names stable when adjusting values. Dark mode is not enabled in this stage: feature screens still contain light-only styling. Add a `[data-theme="dark"]` token override only when the full application can use and verify it; do not mechanically invert raw colors.
 
 ### 7.3 Typography
 
@@ -233,7 +233,14 @@ Use tabular numerals for transfer progress and time where supported. Never make 
 
 ### 7.4 Component states
 
-Every interactive component has visible default, hover (where relevant), focus-visible, pressed, disabled, loading, and error states. Keyboard focus uses a high-contrast 2 px outline with a 2 px offset; it is never removed.
+Every interactive component has visible default, hover (where relevant), focus-visible, pressed, disabled, loading, and error states. Keyboard focus uses a high-contrast outline with a 2 px offset; it is never removed.
+
+### 7.5 Shared implementation rules
+
+- Use semantic tokens for shared component colors, spacing, typography, shape, elevation, and motion. Feature artwork may provide its own colors.
+- Buttons retain the `primary`, `secondary`, `ghost`, and `danger` variants; `subtle` and `success` are available for non-destructive contextual actions.
+- App dialogs share focus entry, Tab containment, and focus restoration. Dialogs retain their own close and cancellation policy.
+- Respect `prefers-reduced-motion`. Motion should explain state changes and must not be required to understand them.
 
 ## 8. Reusable component inventory
 
@@ -724,24 +731,22 @@ No core decision, invitation, gallery action, or transfer control may be availab
 Implement semantic token names at the design-system level. Initial values can evolve without mass component rewrites.
 
 ```text
---mosaic-color-surface-canvas
---mosaic-color-surface-base
---mosaic-color-surface-subtle
---mosaic-color-text-primary
---mosaic-color-text-secondary
---mosaic-color-border-subtle
---mosaic-color-brand-primary
---mosaic-color-brand-strong
---mosaic-color-status-success
---mosaic-color-status-warning
---mosaic-color-status-danger
---mosaic-space-1 through --mosaic-space-8
---mosaic-radius-sm / md / lg
---mosaic-shadow-sm / md
---mosaic-z-header / sheet / dialog / toast
+--mosaic-color-brand-* and --mosaic-color-accent-*
+--mosaic-color-text-* and --mosaic-color-surface-*
+--mosaic-color-action-* and --mosaic-color-border-*
+--mosaic-color-status-success / warning / danger / info / online / offline / pending
+--mosaic-font-* / --mosaic-font-size-* / --mosaic-font-weight-* / --mosaic-line-height-*
+--mosaic-space-1 through --mosaic-space-12
+--mosaic-control-height-sm / md / lg
+--mosaic-radius-sm / md / lg / xl / full
+--mosaic-shadow-sm / md / lg / xl
+--mosaic-z-base / header / nav / sheet / modal / popover / toast
+--mosaic-layout-content / space
+--mosaic-breakpoint-compact / tablet / desktop
+--mosaic-motion-fast / standard / slow and --mosaic-ease-standard
 ```
 
-Components should accept semantic variants (`primary`, `secondary`, `danger`, `quiet`) rather than color props. Use CSS logical properties to make future localization/RTL support possible.
+Components should accept semantic variants (`primary`, `secondary`, `ghost`, `subtle`, `danger`, `success`) rather than color props. Use CSS logical properties to make future localization/RTL support possible.
 
 ## 15. Analytics and UX instrumentation
 
@@ -786,6 +791,56 @@ The design is ready for implementation only when prototypes or implemented flows
 - If a technical constraint changes a user-visible behavior, update this specification and the product/system specifications together.
 
 ---
+
+## 18. Event OS navigation and workflows
+
+The Event OS is a Space destination with six URL-backed sections: Overview & updates, Schedule, Itinerary, Expenses & money, Places & attendance, and Safety & emergency. The Space route uses `tab=event`; `event_section` selects a non-overview section and is omitted for Overview. Section changes use browser history, preserve unrelated query parameters, and can be refreshed or revisited with Back and Forward.
+
+After a member opens Event OS, keep its component mounted while they move to another Space destination. This preserves unfinished, in-memory form values for the current Space. Do not persist these drafts across refreshes or to browser storage. Reload Event OS data when the member returns. Clear location-sharing consent when leaving Places or Event OS so consent is required again for a later session.
+
+On desktop, show the six sections in a compact three-column grid; use a two-column grid on tablet and a full-width section selector on phones. Keep the Space navigation as the outer navigation layer.
+
+Schedule groups chronological activities by date and shows local start/end times with their time-zone label, readable status text, venue/address, description, and an organizer name when the existing Space membership data resolves it. Keep RSVP totals and the member's current RSVP with the existing schedule controls. Itinerary groups stops by day and preserves their order, showing available arrival/departure times, destination/address, transport mode, and notes. On phones, schedule details and RSVP controls remain readable without narrow flex columns, and the final itinerary stop can scroll clear of the fixed bottom navigation.
+
+Connect existing data with direct paths: schedule entries link to itinerary and meeting points; RSVP totals appear with schedule entries; meeting points show recent check-ins; the Safety section links back to Places and check-ins; the overview links pending tasks and decisions to the Space organizer; recorded expenses reuse the existing expense summary and link to the Space bill-splitting view. Show the latest existing announcement artifact on the overview and provide a route to Space activity. Do not copy any of these records into a second store.
+
+Event OS data requests load independently. If a section request fails, show a section-level error with retry and do not describe missing data as an empty section. Show in-page success or error feedback for mutations. Completed Spaces hide or disable mutations, while members may still stop their own active location-sharing session.
+
+The location-session controls require an explicit, per-session consent checkbox and never request browser GPS permission. The current Event OS control starts a two-hour session and shows which members have an active session; it does not send or display coordinates. Label this status as a session, not live location. A future coordinate-sharing flow must add a clear browser-permission prompt, recipient visibility rules, and an explicit stop/expiry experience before it can be described as live location sharing.
+
+### Logistics & Money presentation
+
+Shared bill views show the total once, the recorded date and payer, item prices and claimant names when present, member paid/share amounts from the existing breakdown, and suggested settlements with visible pending or settled text. Use restrained status styling and do not imply that a transfer occurred until its existing settlement state says so. Expense summaries show each recorded amount in its recorded currency, with payer, date, participants, and notes when available; explain the sign convention for net balances in text. Keep loading, unavailable/retry, and genuine empty states distinct. Expense and food-run forms identify required and optional fields, preserve existing validation and submission behavior, keep dialogs scrollable within the viewport, and provide keyboard-operable checklist states.
+
+## 19. Public Event discovery and organizer workflow
+
+Public Events and private Spaces are different product units. The Create route presents separate choices for “Create a Space” and “Create a public Event.” Creating a public Event never creates, publishes, or changes access to a Space. An organizer may optionally select one of their own host-managed Spaces as a private planning link; visitors never see the identifier or Space contents.
+
+Discover is `/discover`. Its header explains that these are public Events and that location can be entered manually without granting GPS permission. Search supports title/description, city, category values returned by the API, upcoming/past/all timeframe, optional start-date range, and bounded pagination. Omit a featured area until actual featured data exists. Cards show event title, short description, date/time with time-zone label, venue/city, category, organizer, and current status. Do not show fabricated cards, attendee counts, or Space data. A neutral branded event illustration is used until there is a public-safe cover asset flow.
+
+Public details use `/events/[slug]`. Show title, category/tags, description, date/time in the Event's time zone, location, organizer display name, and status (`Upcoming`, `Ongoing`, `Completed`, or `Cancelled`). Include a share action using the platform share sheet when available and clipboard fallback. Draft, unpublished, private, and missing Events share an unavailable state. Do not reveal an associated Space, offer to join it, or imply that a public Event grants Space access.
+
+Organizer routes are `/events/create`, `/events/mine`, and `/events/manage/[id]`. Creation saves as a draft; an authorized owner can review/edit, publish, unpublish, or cancel. Edits to a published Event update its public details immediately. The manage form exposes optional private Space association only from that organizer's host-managed Spaces. Private/draft Events appear only in organizer views. Include inline loading, empty, validation, save, permission, and retry states. The public catalog and detail pages remain usable when signed out; organizer actions require a registered account.
+
+Use existing design tokens and components, with one column at phone width and two/three columns as space allows. Keep filters stacked at 320–360px with no horizontal scroll. Form and catalog controls need visible labels, keyboard focus, text status cues, and accessible request feedback. Stage 5 intentionally omitted registration; Stage 6 defines the registration and attendee workflows below. Do not add paid tickets, payments, GPS discovery, or live tracking in this stage.
+
+## 20. Event registration and My Plans (Stage 6)
+
+The public Event detail page shows whether registration is open and whether requests need organizer review. Registration is free and closes when the Event starts. Signed-out visitors are prompted to sign in; guest sessions cannot register. The confirmation action explains whether the user is registering immediately or requesting approval. Show pending, registered, rejected, cancelled, closed, and Event-cancelled states as text as well as color. Attendees can cancel pending/confirmed registrations before the Event starts; a cancelled or rejected record is retained and cannot be reopened. Failed requests show an explicit retry state; they are not queued for automatic offline delivery.
+
+My Plans uses only the current user's registration API, with separate Upcoming, Pending, Past, and Cancelled sections and paginated Event cards. Each card shows title, Event-local date/time, location when provided, organizer display name, registration status, and a link to the public Event. Loading, failure/retry, signed-out, guest-account, and no-registration states remain distinct. Do not render another attendee's data or pull a full attendee list into My Plans.
+
+The Event organizer page includes a paginated registration manager with server-backed totals and statuses. It shows attendee display name, registration date, and status only; it does not show attendee email. Approval controls appear for pending requests and confirmation is required before an organizer cancels an attendee. This workflow does not expose private Space content or membership. Registration status and cancellation feedback are shown in the Event and My Plans flows; the existing notification view is Space-scoped and does not receive Event registration notices.
+
+## 21. Event ticket purchase and validation (Stage 7)
+
+The public Event detail screen adds ticket options with name, description, INR price, availability, sale status, and a quantity selector bounded by server limits. Before a free ticket claim, show the selected types, quantities, unit prices, subtotal, and total. A free claim immediately issues an order and individual tickets; it does not imitate checkout or ask for payment. Paid ticket prices may be listed, but when a provider is not configured the screen states that paid checkout is unavailable and disables the action. Never display a success state before the server issues the ticket.
+
+My Plans retains registration status groups and adds dedicated Tickets and Orders sections. Ticket cards show Event, ticket type, status, reference, and an open-ticket action. Ticket detail loads from the account API after refresh and shows Event/time/location, order reference, ticket status, and QR credential only while the ticket remains usable. Ticket detail also explains used, revoked, and cancelled-Event states. Never expose another attendee's ticket or payment reference.
+
+Organizer Event management adds ticket type creation/editing, INR price, quantity, limits, sales dates, enable/disable control, inventory and sales totals, issued-ticket list, revocation for unused free tickets, and a link to validation. Confirmation is required before revocation. The dedicated validator page requests camera permission only after the organizer presses “Use camera”. Use native QR detection when available, show unsupported/denied permission feedback, and always provide a manual code field. Successful scans immediately record entry and show clear text outcomes for invalid, wrong-Event, used, revoked, and cancelled-Event tickets. Validation is available only to the Event organizer.
+
+Show loading, empty, error/retry, signed-out, guest, success, and unavailable states inline. Checkout and validation mutations store a stable retry ID before the request and reuse it after an interrupted response; they are never queued for background offline delivery. Keep fees and taxes absent until a real calculation policy exists. This stage adds no refund, transfer, seat, or resale controls.
 
 ## Appendix: The visual promise
 

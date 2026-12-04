@@ -262,6 +262,31 @@ space.completed
 
 `peer.*` events are signaling messages and must never be added to the permanent human activity timeline.
 
+### 7.5 Optimistic Concurrency Control (OCC) and Conflict Resolution (Phase 3 Verified)
+
+To ensure reliable distributed synchronization across concurrent users and offline reconnects without requiring full distributed CRDT database overhead:
+
+1. **Entity Integer Versions**:
+   - `Space.version` and `Artifact.version` are monotonically incremented integer columns starting at `1`.
+   - All mutation responses (`SpaceResponse`, `ArtifactResponse`) return the authoritative `version`.
+
+2. **Base Version Concurrency Control (`base_version`)**:
+   - Clients supply `base_version` (via JSON payload or header) representing the entity version at which the local edit began.
+   - If `base_version < current_version` on a conflicting field edit, the server raises `409 Conflict` with error code `version_conflict` and structured conflict details.
+
+3. **Checklist 3-Way Merge & Tombstones**:
+   - Checklist items utilize tombstone semantics (`is_deleted: true`, `deleted_at: ISO8601`) rather than physical deletion.
+   - Disjoint checklist item toggles and additions merge commutatively.
+   - Stale modifications to deleted items are safely rejected with `409 item_deleted_conflict`.
+
+4. **Poll Vote Set-Union**:
+   - Voting mutations apply an additive set-union per voter ID, guaranteeing that concurrent votes do not overwrite each other.
+
+5. **Client Replica Identity & Outbox Management**:
+   - Browser clients maintain persistent `replica_id` (UUID) and monotonic `local_sequence`.
+   - Queued outbox records track `replica_id`, `local_sequence`, and `base_version`.
+   - Colliding mutations caught as conflicts are isolated in an IndexedDB `conflicts` store and surfaced via non-destructive UI (`ConflictBanner` and `SyncStatusIndicator` conflict drawer).
+
 ## 8. API design
 
 ### 8.1 API rules
@@ -425,6 +450,28 @@ Rules:
 ### 10.6 WebRTC security
 
 WebRTC media/data transport is encrypted in transit by the browser’s DTLS/SRTP stack. Mosaic still enforces application-level authorization before exposing signaling or TURN credentials. This is **not** equivalent to a full E2E encrypted content system because cloud-backed artifacts remain accessible to the backend/storage layer under the chosen service model.
+
+### 10.7 Phase 4 Local Mosaic Network: PartyMesh, PocketLAN, and SwarmDrop
+
+Phase 4 establishes Mosaic as a local distributed collaboration environment:
+
+1. **PartyMesh Bounded Connectivity**:
+   - Targeted WebSocket signaling via `ConnectionManager.send_to_user` (`peer.signal`), routing SDP and ICE candidates strictly to the intended recipient inside the authorized Space.
+   - Server-enforced Space authorization verifying that target peers maintain active Space memberships.
+   - Bounded mesh connection topology (`MAX_PEER_CONNECTIONS = 4`) preventing phone/browser thread starvation, memory bloat, and battery depletion.
+   - Persistent `"partymesh-control"` DataChannel maintaining a protocol handshake (`partymesh.hello`/`ack`), 15s heartbeat latency monitoring, and ICE candidate type classification (`host`, `srflx`, `relay`).
+
+2. **PocketLAN Peer-Assisted Collaboration**:
+   - Operates over the `"partymesh-control"` DataChannel (`pocketlan.sync_op`).
+   - When disconnected from the authoritative server, pending outbox mutations are broadcast to connected peers in the Space.
+   - Reuses Phase 3 monotonic operation IDs, client replica IDs, OCC base versions, 3-way checklist item merging, and commutative poll voting.
+   - Local state is optimistically updated with `peer_replicated: true` flags. Upon reconnection, the outbox flushes to the FastAPI server and catches up via monotonic event sequences, ensuring convergence without data loss.
+
+3. **SwarmDrop Resumable & Multi-Peer File Transfer**:
+   - 64KB chunking streamed over DataChannels with sliding window flow control (`SWARMDROP_WINDOW_SIZE = 8`) and explicit chunk ACKs (`swarmdrop.chunk_ack`).
+   - Cryptographic chunk-level and final file SHA-256 verification using the Web Crypto API.
+   - Resumable progress tracking in IndexedDB (`swarmdrop_transfers` and `swarmdrop_chunks`), allowing transfers to survive disconnects and tab reloads.
+   - Bounded multi-peer coordinator (`SwarmDropMultiPeerCoordinator`) scheduling disjoint chunk sets across available peers with automatic reassignment upon peer disconnect.
 
 ## 11. Local-first behavior and synchronization
 
@@ -655,7 +702,49 @@ The design deliberately preserves extension points:
 | Maps/location          | Capability/permission-aware client design and Space-scoped artifact/event model.           |
 | Games/rules engine     | Realtime Space event stream and artifact kinds can introduce game state separately.        |
 
-## 19. Open engineering decisions to resolve before production
+## 19. Independent public Event domain (Stage 5)
+
+`PublicEvent` is a separate aggregate from `Space`, `ActivityEvent`, and Space Event OS schedule records. It can exist without a Space. Its optional `associated_space_id` is organizer-only metadata; creating, publishing, or viewing the Event never changes the Space, its membership, or its access rules. A host membership is required when an organizer associates one of their Spaces.
+
+The public Event record stores a stable unique slug, title and descriptions, category/tags, start/end instants, an IANA time-zone name, venue/location text, organizer user ID, optional associated Space ID, visibility (`public`/`private`), publication status (`draft`/`published`/`unpublished`), lifecycle status (`scheduled`/`cancelled`/`completed`), and timestamps. Database indexes support public discovery by publication/visibility/date and by city/category/date. Date inputs include offsets; the API stores instants and returns UTC timestamps plus the Event time-zone name. The client displays those instants in the Event time zone. Ongoing and completed status are derived from the interval unless the organizer has cancelled/completed the Event.
+
+HTTP API under `/api/v1/events`:
+
+- `GET /events`: anonymous, bounded list of public, published Events; supports `q`, `city`, `category`, `starts_after`, `starts_before`, `timeframe=upcoming|past|all`, `limit` (maximum 50), and `offset` (maximum 10000). Categories are derived from actual public published records.
+- `GET /events/by-slug/{slug}`: anonymous public detail. Draft, unpublished, private, and missing Events return the same 404 response.
+- `POST /events`, `GET /events/mine`, `GET /events/mine/{id}`, `PATCH /events/{id}`, and `POST /events/{id}/publish|unpublish|cancel`: registered organizer only; read and mutation authorization are checked against `organizer_id` on every request. Non-owners receive 404 for a specific organizer resource.
+
+Every organizer mutation requires `X-Client-Mutation-Id` and stores its receipt in the same transaction as the Event mutation. Matching retries return the stored outcome; reusing a key for different content is rejected. Public response schemas are allowlists: they contain no `associated_space_id`, Space ID, membership, messages, assets, activity, or Event OS data, and expose only the organizer display name. No public Event cover is supported yet because existing uploads are Space-scoped and private; do not reuse those assets as public URLs without a separate authorization and delivery design.
+
+The Stage 5 TypeScript contracts are generated from the FastAPI OpenAPI schema by `npm run generate:contracts` into `packages/contracts/src/publicEvents.generated.ts`; keep the Pydantic API schema as their source of truth.
+
+## 21. Event registration and attendee privacy (Stage 6)
+
+`EventRegistration` is a separate row keyed by `(event_id, user_id)`; it never reads or writes Space Event OS RSVP artifacts. Migration `0012_event_registrations` adds an Event `registration_policy` (`disabled`, `open`, or `approval`; default `disabled`) and the registration table. The table stores `pending`, `registered`, `rejected`, or `cancelled`, creation/update timestamps, and review/cancellation timestamps and actor IDs. There is no capacity, waitlist, payment, ticket, or attendee-supplied profile data.
+
+The state machine is `open policy → registered` or `approval policy → pending → registered | rejected`; `pending` and `registered` may transition to `cancelled`. Attendees can cancel before the Event starts. Organizers can review pending requests and cancel pending/registered rows. `rejected` and `cancelled` are terminal, and the unique row is retained so a user cannot create a second registration or erase cancellation history. Event cancellation leaves registration rows intact; My Plans reports the Event as cancelled.
+
+`POST /events/{event_id}/registrations`, `POST /events/{event_id}/registration/cancel`, and organizer status actions require authentication and `X-Client-Mutation-Id`; receipt and state changes commit together. Event/user uniqueness and row locks protect duplicate and concurrent transitions. Creation accepts only public, published, non-cancelled Events with registration enabled and a future start time. Public Event responses expose only the policy and computed availability; no attendee status or counts are public. `GET /events/{event_id}/registration` scopes to the current user. `GET /events/my-registrations` filters in SQL by the current user and paginates. `GET /events/{event_id}/registrations` requires the Event owner and paginates an allowlisted roster containing display name, status, and timestamps without email or user ID.
+
+The browser stores stable Public Event mutation IDs in an IndexedDB event outbox before sending create/update/state or registration actions. An explicit retry reuses the pending ID after reload. These requests are not flushed automatically while offline; the UI reports a recoverable error and asks the user to retry.
+
+Event registration never creates Space membership and neither Event organizers nor Space hosts gain cross-domain authority. Registration confirmations and errors appear in the attendee or organizer flow. No separate notifications are written: the existing notification UI is scoped to a Space and has no global Event inbox, so placing Event notices there would expose unrelated activity. The OpenAPI-derived TypeScript contracts include attendee and organizer registration response models.
+
+## 22. Ticketing, payments, and validation (Stage 7)
+
+Migration `0013_ticketing` adds `TicketType`, `TicketOrder`, immutable `TicketOrderItem` price/name snapshots, `Payment`, `Ticket`, and `TicketValidation`. Currency is explicit and currently constrained to INR; amounts are integer paise. Ticket types have non-negative inventory, sale windows, enablement, and per-order/per-attendee limits. Editing a ticket type changes future offers only; completed orders and issued tickets retain their snapshots.
+
+Free checkout and inventory decrement, order/item creation, ticket issuance, one private `ticket_issued` notification, and the mutation receipt commit in one transaction. The Event row and ticket-type rows are locked in a stable order; a conditional `available_quantity >= requested_quantity` update is the final oversell guard. Replaying an order key returns the prior order and regenerates its signed QR credentials; raw credentials are excluded from mutation receipts. Revoking an unused free ticket restores one unit of inventory. Paid-ticket refunds/revocations do not exist until a complete provider/refund policy is selected.
+
+Paid ticket types can be configured and listed, but checkout returns an unavailable response before creating an order or reserving inventory. No provider SDK/configuration/credentials existed in the repository. `services/payments.py` defines the server-side `PaymentProvider` boundary for checkout session creation and verified provider events; its resolver returns no provider. No webhook or payment success path exists yet. Paid fulfillment must be added only with an explicitly selected provider, server verification of captured amount/currency/internal order, a signed raw-body webhook inbox with event deduplication, and atomic ticket issuance. Refunds remain out of scope; see `docs/STAGE_7_PAYMENT_PROVIDER_DECISION.md`.
+
+Tickets use random UUID identifiers and a versioned HMAC-signed credential (`mzt1_…`) derived from the stable `TICKET_SIGNING_SECRET`; the credential contains no attendee data and is not stored in the database. Local development may derive a domain-separated key from `SESSION_SECRET`; production requires the explicit stable ticket signing secret. Rotating it invalidates every outstanding QR credential, so key rotation requires a reviewed migration/reissue plan. The attendee-only ticket endpoint regenerates the credential after refresh. The organizer-only validation endpoint checks Event ownership and signature, then atomically changes `issued` to `used`; concurrent scans can accept at most one. Outcomes distinguish accepted, already used, revoked, wrong Event, invalid token, and cancelled Event. Organizer authority is the Event owner only; Space hosts do not gain access through an associated Space.
+
+`GET /events/{id}/ticket-types` exposes enabled ticket offers for public, published Events; organizer routes manage types, summary, issued tickets, revocation, and validation. `POST /events/{id}/orders` currently issues free tickets only. Attendee order/ticket reads are scoped to the buyer/owner; organizer lists expose attendee display names and status but no emails or validation credential. Ticket purchase and EventRegistration remain independent: purchasing a ticket does not create, approve, or cancel a Stage 6 registration. Ticket issuance does not grant Space membership. Notifications reuse the existing `Notification` table for ticket issue/revocation and Event cancellation; repeated idempotent checkout creates only one notification.
+
+The browser saves stable checkout, ticket-type, revoke, and validation mutation IDs to the existing IndexedDB Event outbox before network delivery and only retries on explicit user action. QR scanning asks for camera permission after the organizer selects “Use camera”; the browser `BarcodeDetector` is used when supported and manual credential entry remains available. A signed ticket QR is shown only to its attendee and contains no contact details. Generated TypeScript contracts remain derived from FastAPI OpenAPI.
+
+## 20. Open engineering decisions to resolve before production
 
 - Select the exact session/auth provider and email delivery mechanism.
 - Select a production deployment provider and managed-vs-self-hosted PostgreSQL/Redis/object storage/TURN posture.

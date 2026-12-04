@@ -6,7 +6,7 @@
   "types": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "generate": "node scripts/generate-types.js"
+    "generate": "node scripts/generate-public-event-types.js"
   },
   "devDependencies": {
     "@mosaic/config": "*",

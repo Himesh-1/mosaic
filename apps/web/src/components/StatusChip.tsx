@@ -4,7 +4,15 @@ import React from "react";
 import { CheckCircle2, RefreshCw, AlertCircle, WifiOff } from "lucide-react";
 
 export type ConnectionStatus =
-  "connected" | "reconnecting" | "offline" | "queued" | "error";
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "queued"
+  | "error"
+  | "online"
+  | "pending"
+  | "success"
+  | "warning";
 
 interface StatusChipProps {
   status: ConnectionStatus;
@@ -15,6 +23,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
   const getStatusConfig = () => {
     switch (status) {
       case "connected":
+      case "online":
+      case "success":
         return {
           icon: (
             <CheckCircle2
@@ -23,11 +33,16 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
               aria-hidden="true"
             />
           ),
-          defaultLabel: "Connected",
-          bg: "var(--mosaic-color-status-success-subtle)",
-          color: "var(--mosaic-color-status-success)",
+          defaultLabel:
+            status === "success"
+              ? "Complete"
+              : status === "online"
+                ? "Online"
+                : "Connected",
         };
       case "reconnecting":
+      case "pending":
+      case "warning":
         return {
           icon: (
             <RefreshCw
@@ -37,9 +52,12 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
               style={{ animation: "spin 1.5s linear infinite" }}
             />
           ),
-          defaultLabel: "Reconnecting",
-          bg: "var(--mosaic-color-status-warning-subtle)",
-          color: "var(--mosaic-color-status-warning)",
+          defaultLabel:
+            status === "pending"
+              ? "Pending"
+              : status === "warning"
+                ? "Attention"
+                : "Reconnecting",
         };
       case "offline":
         return {
@@ -51,8 +69,6 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
             />
           ),
           defaultLabel: "Offline",
-          bg: "var(--mosaic-color-surface-subtle)",
-          color: "var(--mosaic-color-text-secondary)",
         };
       case "queued":
         return {
@@ -64,8 +80,6 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
             />
           ),
           defaultLabel: "Queued",
-          bg: "var(--mosaic-color-status-warning-subtle)",
-          color: "var(--mosaic-color-status-warning)",
         };
       case "error":
         return {
@@ -77,8 +91,6 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
             />
           ),
           defaultLabel: "Error",
-          bg: "var(--mosaic-color-status-danger-subtle)",
-          color: "var(--mosaic-color-status-danger)",
         };
     }
   };
@@ -88,18 +100,8 @@ export const StatusChip: React.FC<StatusChipProps> = ({ status, label }) => {
   return (
     <div
       role="status"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "6px",
-        padding: "4px 10px",
-        borderRadius: "var(--mosaic-radius-full)",
-        backgroundColor: config.bg,
-        color: config.color,
-        fontSize: "0.8125rem",
-        fontWeight: 600,
-        userSelect: "none",
-      }}
+      className={`mosaic-status-chip mosaic-status-chip--${status}`}
+      aria-label={label || config.defaultLabel}
     >
       {config.icon}
       <span>{label || config.defaultLabel}</span>

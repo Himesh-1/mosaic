@@ -12,12 +12,21 @@ import {
   Clock,
   Download,
   Calendar,
+  CheckCircle2,
+  Award,
+  FileSpreadsheet,
+  Printer,
+  FolderDown,
+  FileText,
+  Archive,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "./Button";
 import { Card } from "./Card";
 import { api } from "../lib/api";
+import { downloadMemoryCapsuleHtml } from "../lib/memoryCapsuleExporter";
 import { SpaceSummaryDetailResponse } from "@mosaic/contracts";
+import { useToast } from "../context/ToastContext";
 
 interface SpaceSummaryModalProps {
   isOpen: boolean;
@@ -31,6 +40,10 @@ export const SpaceSummaryModal: React.FC<SpaceSummaryModalProps> = ({
   spaceId,
 }) => {
   const [isExporting, setIsExporting] = useState(false);
+  const [isExportingRoster, setIsExportingRoster] = useState(false);
+  const [isDownloadingMedia, setIsDownloadingMedia] = useState(false);
+  const [isExportingCapsule, setIsExportingCapsule] = useState(false);
+  const { toast } = useToast();
 
   const {
     data: summary,
@@ -43,6 +56,18 @@ export const SpaceSummaryModal: React.FC<SpaceSummaryModalProps> = ({
   });
 
   if (!isOpen) return null;
+
+  const handleExportCapsule = async () => {
+    setIsExportingCapsule(true);
+    try {
+      await downloadMemoryCapsuleHtml(spaceId);
+      toast.success("Memory capsule downloaded.");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to download memory capsule.");
+    } finally {
+      setIsExportingCapsule(false);
+    }
+  };
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -63,11 +88,77 @@ export const SpaceSummaryModal: React.FC<SpaceSummaryModalProps> = ({
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
+      toast.success("Space archive exported successfully.");
     } catch (err: any) {
-      alert(err.message || "Failed to export Space archive.");
+      toast.error(err.message || "Failed to export Space archive.");
     } finally {
       setIsExporting(false);
     }
+  };
+
+  const handleExportRosterCSV = async () => {
+    setIsExportingRoster(true);
+    try {
+      const res = await api.getMembers(spaceId);
+      const memberList: any[] = res.members || [];
+      const headers = ["Name", "Role Badge", "Role", "User ID", "Joined At"];
+      const rows = memberList.map((m: any) => [
+        `"${(m.display_name || "Anonymous").replace(/"/g, '""')}"`,
+        `"${(m.role_tag || "General Attendee").replace(/"/g, '""')}"`,
+        `"${(m.role || "member").replace(/"/g, '""')}"`,
+        `"${m.user_id || ""}"`,
+        `"${m.joined_at ? new Date(m.joined_at).toISOString() : ""}"`,
+      ]);
+      const csvContent =
+        "data:text/csv;charset=utf-8," +
+        [headers.join(","), ...rows.map((r: string[]) => r.join(","))].join("\n");
+      const encodedUri = encodeURI(csvContent);
+      const link = document.createElement("a");
+      const safeTitle = (summary?.title || "event").toLowerCase().replace(/[^a-z0-9]/g, "-");
+      link.setAttribute("href", encodedUri);
+      link.setAttribute("download", `${safeTitle}-attendee-roster.csv`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      toast.success("Attendee roster CSV exported.");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to export attendee roster CSV.");
+    } finally {
+      setIsExportingRoster(false);
+    }
+  };
+
+  const handleExportMediaVault = async () => {
+    if (!summary?.media_previews || summary.media_previews.length === 0) {
+      toast.info("No media uploaded to this Space yet.");
+      return;
+    }
+    setIsDownloadingMedia(true);
+    try {
+      for (let i = 0; i < summary.media_previews.length; i++) {
+        const item = summary.media_previews[i];
+        const url = item.download_url || item.thumbnail_url;
+        if (url) {
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = item.name || `media-item-${i + 1}`;
+          a.target = "_blank";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          await new Promise((res) => setTimeout(res, 200));
+        }
+      }
+      toast.success("Media assets downloaded.");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to download media assets.");
+    } finally {
+      setIsDownloadingMedia(false);
+    }
+  };
+
+  const handlePrintRecap = () => {
+    window.print();
   };
 
   const formatDuration = (seconds?: number | null) => {
@@ -406,40 +497,264 @@ export const SpaceSummaryModal: React.FC<SpaceSummaryModalProps> = ({
                 </div>
               </div>
 
-              {/* Export Archive Action */}
-              <div
-                style={{
-                  padding: "14px 16px",
-                  borderRadius: "var(--mosaic-radius-md)",
-                  backgroundColor: "var(--mosaic-color-surface-subtle)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: "0.875rem", fontWeight: 700 }}>
-                    Export Space Archive
+              {/* Media Highlights */}
+              {summary.media_previews && summary.media_previews.length > 0 && (
+                <div style={{ marginBottom: "var(--mosaic-space-6)" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginBottom: "10px",
+                      fontSize: "0.875rem",
+                      fontWeight: 700,
+                    }}
+                  >
+                    <ImageIcon size={16} color="var(--mosaic-color-brand-primary)" />
+                    <span>Captured Media Vault</span>
                   </div>
                   <div
                     style={{
-                      fontSize: "0.75rem",
-                      color: "var(--mosaic-color-text-secondary)",
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(80px, 1fr))",
+                      gap: "8px",
                     }}
                   >
-                    Download complete JSON with timeline, messages & media
-                    metadata
+                    {summary.media_previews.map((item, idx) => (
+                      <div
+                        key={item.id || idx}
+                        style={{
+                          aspectRatio: "1",
+                          borderRadius: "var(--mosaic-radius-sm)",
+                          overflow: "hidden",
+                          backgroundColor: "var(--mosaic-color-surface-subtle)",
+                          border: "1px solid var(--mosaic-color-border-subtle)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {item.thumbnail_url || item.download_url ? (
+                          <img
+                            src={item.thumbnail_url || item.download_url || ""}
+                            alt={item.name}
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                            }}
+                          />
+                        ) : (
+                          <ImageIcon size={20} color="var(--mosaic-color-text-muted)" />
+                        )}
+                      </div>
+                    ))}
                   </div>
                 </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleExport}
-                  isLoading={isExporting}
+              )}
+
+              {/* Group Decisions & Poll Results */}
+              {summary.key_decisions && summary.key_decisions.length > 0 && (
+                <div style={{ marginBottom: "var(--mosaic-space-6)" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginBottom: "10px",
+                      fontSize: "0.875rem",
+                      fontWeight: 700,
+                    }}
+                  >
+                    <Award size={16} color="var(--mosaic-color-brand-primary)" />
+                    <span>Group Decisions & Milestones</span>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    {summary.key_decisions.map((dec, idx) => (
+                      <div
+                        key={dec.id || idx}
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "var(--mosaic-radius-sm)",
+                          backgroundColor: "var(--mosaic-color-surface-subtle)",
+                          border: "1px solid var(--mosaic-color-border-subtle)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "8px",
+                          fontSize: "0.8125rem",
+                        }}
+                      >
+                        <span style={{ fontWeight: 600 }}>{dec.title}</span>
+                        {dec.outcome && (
+                          <span
+                            style={{
+                              backgroundColor: "rgba(16, 185, 129, 0.12)",
+                              color: "#065f46",
+                              fontWeight: 700,
+                              fontSize: "0.75rem",
+                              padding: "2px 8px",
+                              borderRadius: "var(--mosaic-radius-full)",
+                            }}
+                          >
+                            {dec.outcome}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Key Tasks Done */}
+              {summary.key_tasks && summary.key_tasks.length > 0 && (
+                <div style={{ marginBottom: "var(--mosaic-space-6)" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginBottom: "10px",
+                      fontSize: "0.875rem",
+                      fontWeight: 700,
+                    }}
+                  >
+                    <CheckCircle2 size={16} color="var(--mosaic-color-status-success)" />
+                    <span>Completed Checklist Tasks</span>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    {summary.key_tasks.map((task, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: "8px 12px",
+                          borderRadius: "var(--mosaic-radius-sm)",
+                          backgroundColor: "var(--mosaic-color-surface-subtle)",
+                          fontSize: "0.8125rem",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          color: "var(--mosaic-color-text-secondary)",
+                        }}
+                      >
+                        <CheckCircle2 size={14} color="var(--mosaic-color-status-success)" />
+                        <span>{task}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ORGANIZER SUITE & EVENT MEMORY CAPSULE */}
+              <div
+                style={{
+                  border: "1px solid var(--mosaic-color-border-subtle)",
+                  borderRadius: "var(--mosaic-radius-md)",
+                  padding: "16px",
+                  backgroundColor: "var(--mosaic-color-surface-subtle)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <FolderDown size={18} color="var(--mosaic-color-brand-primary)" />
+                    <h4 style={{ margin: 0, fontSize: "0.9375rem", fontWeight: 700 }}>
+                      Organizer Suite & Event Capsule
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handlePrintRecap}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      backgroundColor: "var(--mosaic-color-surface-base)",
+                      border: "1px solid var(--mosaic-color-border-subtle)",
+                      fontSize: "0.75rem",
+                      fontWeight: 600,
+                      color: "var(--mosaic-color-text-secondary)",
+                      cursor: "pointer",
+                    }}
+                    title="Print or Save as PDF"
+                  >
+                    <Printer size={13} />
+                    <span>Print PDF</span>
+                  </button>
+                </div>
+
+                <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--mosaic-color-text-secondary)", lineHeight: 1.4 }}>
+                  Export verified participant rosters for event reporting, download high-res photo archives, or backup raw event state.
+                </p>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                    gap: "8px",
+                    marginTop: "4px",
+                  }}
                 >
-                  <Download size={16} />
-                  <span>Download .json</span>
-                </Button>
+                  {/* Action 1: Standalone HTML Memory Capsule */}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleExportCapsule}
+                    isLoading={isExportingCapsule}
+                    style={{
+                      justifyContent: "flex-start",
+                      gap: "8px",
+                      borderColor: "rgba(168, 85, 247, 0.4)",
+                      backgroundColor: "rgba(168, 85, 247, 0.08)",
+                    }}
+                  >
+                    <Archive size={15} color="#9333ea" />
+                    <span style={{ color: "#9333ea", fontWeight: 700 }}>
+                      Memory Capsule (.html)
+                    </span>
+                  </Button>
+
+                  {/* Action 2: Attendee Roster CSV */}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleExportRosterCSV}
+                    isLoading={isExportingRoster}
+                    style={{ justifyContent: "flex-start", gap: "8px" }}
+                  >
+                    <FileSpreadsheet size={15} color="#10b981" />
+                    <span>Export Roster (.csv)</span>
+                  </Button>
+
+                  {/* Action 3: Media Vault Batch */}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleExportMediaVault}
+                    isLoading={isDownloadingMedia}
+                    disabled={!summary.media_previews || summary.media_previews.length === 0}
+                    style={{ justifyContent: "flex-start", gap: "8px" }}
+                  >
+                    <FolderDown size={15} color="#3b82f6" />
+                    <span>Download Photos ({summary.media_previews?.length || 0})</span>
+                  </Button>
+
+                  {/* Action 4: Complete Raw Archive */}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleExport}
+                    isLoading={isExporting}
+                    style={{ justifyContent: "flex-start", gap: "8px" }}
+                  >
+                    <Download size={15} />
+                    <span>Raw JSON Archive</span>
+                  </Button>
+                </div>
               </div>
             </div>
           )}

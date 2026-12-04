@@ -4,6 +4,10 @@ import React, { useState } from "react";
 import { X, Vote, Plus, Trash2 } from "lucide-react";
 import { Button } from "./Button";
 import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { outboxManager } from "../lib/offline/outbox";
+import { connectivityMonitor } from "../lib/offline/connectivity";
+import { syncEngine } from "../lib/offline/sync-engine";
 
 interface CreatePollModalProps {
   isOpen: boolean;
@@ -18,6 +22,7 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
   spaceId,
   onPollCreated,
 }) => {
+  const { user } = useAuth();
   const [question, setQuestion] = useState("");
   const [options, setOptions] = useState<string[]>(["", ""]);
   const [allowMultiple, setAllowMultiple] = useState(false);
@@ -64,12 +69,45 @@ export const CreatePollModal: React.FC<CreatePollModalProps> = ({
 
     try {
       const clientMutationId = `poll-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-      await api.createPoll(spaceId, {
-        question: question.trim(),
-        options: validOptions,
-        allow_multiple: allowMultiple,
-        client_mutation_id: clientMutationId,
-      });
+      const isOnline = connectivityMonitor.getStatus();
+
+      if (!isOnline) {
+        await outboxManager.queueOperation({
+          spaceId,
+          userId: user?.id || "anonymous",
+          userDisplayName: user?.display_name || "You",
+          type: "create_poll",
+          payload: {
+            question: question.trim(),
+            options: validOptions,
+            allow_multiple: allowMultiple,
+            client_mutation_id: clientMutationId,
+          },
+        });
+      } else {
+        try {
+          await api.createPoll(spaceId, {
+            question: question.trim(),
+            options: validOptions,
+            allow_multiple: allowMultiple,
+            client_mutation_id: clientMutationId,
+          });
+        } catch {
+          await outboxManager.queueOperation({
+            spaceId,
+            userId: user?.id || "anonymous",
+            userDisplayName: user?.display_name || "You",
+            type: "create_poll",
+            payload: {
+              question: question.trim(),
+              options: validOptions,
+              allow_multiple: allowMultiple,
+              client_mutation_id: clientMutationId,
+            },
+          });
+        }
+        syncEngine.triggerSync(spaceId).catch(() => {});
+      }
 
       setQuestion("");
       setOptions(["", ""]);
