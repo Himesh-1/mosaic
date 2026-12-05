@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
+import React, { Suspense, useEffect, useState, useRef } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -31,7 +31,7 @@ interface UploadItem {
   assetId?: string;
 }
 
-export default function WeddingGuestDropPage() {
+function WeddingGuestDropPageContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -824,5 +824,19 @@ export default function WeddingGuestDropPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function WeddingGuestDropPage() {
+  return (
+    <Suspense
+      fallback={
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
+          Loading Drop…
+        </div>
+      }
+    >
+      <WeddingGuestDropPageContent />
+    </Suspense>
   );
 }

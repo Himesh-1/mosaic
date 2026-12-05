@@ -302,15 +302,18 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimiterMiddleware, max_requests=60, window_seconds=60)
 
 # CORS configuration
+import os as _os
+_render_origin = _os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
 origins = list(dict.fromkeys(
     [o.strip().rstrip("/") for o in settings.APP_ORIGIN.split(",") if o.strip()]
+    + ([_render_origin] if _render_origin else [])
     + ["http://localhost:3000", "http://127.0.0.1:3000"]
 ))
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_origin_regex=r"^https:\/\/.*\.vercel\.app$",
+    allow_origin_regex=r"^https:\/\/.*\.(vercel\.app|onrender\.com)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

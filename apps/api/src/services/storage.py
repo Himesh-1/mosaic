@@ -1,4 +1,5 @@
 import logging
+import os
 import socket
 import time
 import urllib.parse
@@ -95,7 +96,7 @@ class StorageService:
                 logger.warning(f"Error generating presigned PUT: {exc}")
 
         # Local storage fallback endpoint on FastAPI backend
-        api_origin = settings.API_ORIGIN.rstrip("/")
+        api_origin = self._get_effective_api_origin()
         local_url = f"{api_origin}/api/v1/storage/upload/{storage_key}"
         return {
             "upload_url": local_url,
@@ -131,10 +132,19 @@ class StorageService:
                 logger.warning(f"Error generating presigned GET: {exc}")
 
         # Local storage fallback endpoint on FastAPI backend
-        api_origin = settings.API_ORIGIN.rstrip("/")
+        api_origin = self._get_effective_api_origin()
         encoded_name = urllib.parse.quote(original_name) if original_name else ""
         query = f"?filename={encoded_name}" if encoded_name else ""
         return f"{api_origin}/api/v1/storage/download/{storage_key}{query}"
+
+    @staticmethod
+    def _get_effective_api_origin() -> str:
+        origin = settings.API_ORIGIN.rstrip("/")
+        if "localhost" in origin or "127.0.0.1" in origin:
+            render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+            if render_url:
+                return render_url
+        return origin
 
 
 storage_service = StorageService()

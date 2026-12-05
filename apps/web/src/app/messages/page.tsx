@@ -460,15 +460,17 @@ function MessagesPageContent() {
     if (!currentUser || typeof window === "undefined") return;
 
     const buildWsUrl = () => {
-      let base = process.env.NEXT_PUBLIC_WS_URL;
+      let base = process.env.NEXT_PUBLIC_WS_URL?.replace(/\/+$/, "");
       if (!base && process.env.NEXT_PUBLIC_API_URL) {
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL;
-        const wsProtocol = apiUrl.startsWith("https:") ? "wss:" : "ws:";
-        const cleanBase = apiUrl
-          .replace(/^https?:\/\//, "")
-          .replace(/\/api\/v1\/?$/, "")
-          .replace(/\/$/, "");
-        base = `${wsProtocol}//${cleanBase}/api/v1/realtime`;
+        const apiUrl = process.env.NEXT_PUBLIC_API_URL.trim().replace(/\/+$/, "");
+        if (apiUrl.startsWith("http://") || apiUrl.startsWith("https://")) {
+          const wsProtocol = apiUrl.startsWith("https:") ? "wss:" : "ws:";
+          const cleanBase = apiUrl
+            .replace(/^https?:\/\//, "")
+            .replace(/\/api\/v1$/, "")
+            .replace(/\/+$/, "");
+          base = `${wsProtocol}//${cleanBase}/api/v1/realtime`;
+        }
       }
       if (!base) {
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -694,7 +696,35 @@ function MessagesPageContent() {
     setAttachments([]);
     setReplyingTo(null);
     setShowAttachInput(false);
-    setSending(true);
+
+    const optimisticId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const optimisticMsg: ConversationMessageResponse = {
+      id: optimisticId,
+      conversation_id: activeConvId,
+      sender_id: currentUser?.id ?? "",
+      sender: {
+        id: currentUser?.id ?? "",
+        display_name: currentUser?.display_name ?? "You",
+        avatar_asset_id: currentUser?.avatar_asset_id ?? null,
+      },
+      body: textToSend,
+      media_asset_ids: currentAttachments,
+      created_at: nowIso,
+    };
+
+    setMessages((prev) => [...prev, optimisticMsg]);
+    setConversations((prev) => {
+      const existing = prev.find((c) => c.id === activeConvId);
+      if (!existing) return prev;
+      const updated = {
+        ...existing,
+        last_message: optimisticMsg,
+        last_message_at: nowIso,
+        unread_count: 0,
+      };
+      return [updated, ...prev.filter((c) => c.id !== activeConvId)];
+    });
 
     try {
       const sentMsg = await api.sendConversationMessage(activeConvId, {
@@ -703,8 +733,10 @@ function MessagesPageContent() {
       });
 
       setMessages((prev) => {
-        if (prev.some((m) => m.id === sentMsg.id)) return prev;
-        return [...prev, sentMsg];
+        if (prev.some((m) => m.id === sentMsg.id)) {
+          return prev.filter((m) => m.id !== optimisticId);
+        }
+        return prev.map((m) => (m.id === optimisticId ? sentMsg : m));
       });
 
       setConversations((prev) => {
@@ -719,12 +751,11 @@ function MessagesPageContent() {
         return [updated, ...prev.filter((c) => c.id !== activeConvId)];
       });
     } catch (err: unknown) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
       toast.error(err instanceof Error ? err.message : "Failed to send message.");
       setMessageText(rawText);
       setAttachments(currentAttachments);
       setReplyingTo(prevReply);
-    } finally {
-      setSending(false);
     }
   };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { Suspense, useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Sparkles, ArrowLeft } from "lucide-react";
@@ -106,7 +106,7 @@ function isEventOSSection(value: string | null): value is EventOSSection {
   return value !== null && EVENT_OS_SECTIONS.includes(value as EventOSSection);
 }
 
-export default function SpaceDetailPage() {
+function SpaceDetailPageContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -1798,5 +1798,19 @@ export default function SpaceDetailPage() {
       <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
       <ConfettiCanvas />
     </div>
+  );
+}
+
+export default function SpaceDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
+          Loading Space…
+        </div>
+      }
+    >
+      <SpaceDetailPageContent />
+    </Suspense>
   );
 }

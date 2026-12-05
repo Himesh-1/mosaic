@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { Suspense, useState, useEffect, useRef, useMemo } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -34,7 +34,7 @@ import { useToast } from "../../../../context/ToastContext";
 
 type WallLayout = "hero" | "duo" | "grid";
 
-export default function WeddingLivePhotoWallPage() {
+function WeddingLivePhotoWallPageContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -787,5 +787,19 @@ export default function WeddingLivePhotoWallPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function WeddingLivePhotoWallPage() {
+  return (
+    <Suspense
+      fallback={
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
+          Loading Photo Wall…
+        </div>
+      }
+    >
+      <WeddingLivePhotoWallPageContent />
+    </Suspense>
   );
 }

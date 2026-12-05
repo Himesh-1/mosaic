@@ -62,6 +62,110 @@ export function VoiceRoom({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const isConnectedRef = useRef(false);
+  const isDeafenedRef = useRef(false);
+
+  useEffect(() => {
+    isConnectedRef.current = isConnected;
+  }, [isConnected]);
+
+  useEffect(() => {
+    isDeafenedRef.current = isDeafened;
+    remoteAudiosRef.current.forEach((audio) => {
+      audio.muted = isDeafened;
+    });
+  }, [isDeafened]);
+
+  const cleanupPeer = (peerUserId: string) => {
+    const pc = peerConnectionsRef.current.get(peerUserId);
+    if (pc) {
+      pc.close();
+      peerConnectionsRef.current.delete(peerUserId);
+    }
+    const audio = remoteAudiosRef.current.get(peerUserId);
+    if (audio) {
+      audio.pause();
+      audio.srcObject = null;
+      remoteAudiosRef.current.delete(peerUserId);
+    }
+  };
+
+  const cleanupAllPeers = () => {
+    Array.from(peerConnectionsRef.current.keys()).forEach(cleanupPeer);
+  };
+
+  const createPeerConnection = (peerUserId: string, initiator: boolean): RTCPeerConnection => {
+    cleanupPeer(peerUserId);
+
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+      ],
+    });
+    peerConnectionsRef.current.set(peerUserId, pc);
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current!);
+      });
+    }
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        send({
+          type: "voice.signal",
+          space_id: spaceId,
+          channel_id: channel.id,
+          target_user_id: peerUserId,
+          signal: { type: "candidate", candidate: event.candidate },
+        });
+      }
+    };
+
+    pc.ontrack = (event) => {
+      const [remoteStream] = event.streams;
+      if (!remoteStream) return;
+      let audio = remoteAudiosRef.current.get(peerUserId);
+      if (!audio) {
+        audio = new Audio();
+        audio.autoplay = true;
+        remoteAudiosRef.current.set(peerUserId, audio);
+      }
+      audio.srcObject = remoteStream;
+      audio.muted = isDeafenedRef.current;
+      audio.play().catch(() => {
+        // Autoplay may be blocked until user gesture; ignore silently
+      });
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        cleanupPeer(peerUserId);
+      }
+    };
+
+    if (initiator) {
+      pc.createOffer()
+        .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+        .then((offer) => {
+          send({
+            type: "voice.signal",
+            space_id: spaceId,
+            channel_id: channel.id,
+            target_user_id: peerUserId,
+            signal: { type: "offer", sdp: offer },
+          });
+        })
+        .catch(() => {
+          cleanupPeer(peerUserId);
+        });
+    }
+
+    return pc;
+  };
 
   // Realtime space connection for voice events
   const { sendWebSocketMessage: send } = useSpaceRealtime({
@@ -86,7 +190,12 @@ export function VoiceRoom({
           });
           return next;
         });
+
+        if (isConnectedRef.current && currentUser && msg.user_id !== currentUser.id) {
+          createPeerConnection(msg.user_id, true);
+        }
       } else if (msg.type === "voice.user_left") {
+        cleanupPeer(msg.user_id);
         setParticipants((prev) => {
           const next = new Map(prev);
           next.delete(msg.user_id);
@@ -106,6 +215,37 @@ export function VoiceRoom({
           }
           return next;
         });
+      } else if (msg.type === "voice.signal" && isConnectedRef.current && msg.sender_user_id && msg.signal) {
+        const senderId: string = msg.sender_user_id;
+        const signal = msg.signal;
+        if (signal.type === "offer" && signal.sdp) {
+          const pc = createPeerConnection(senderId, false);
+          pc.setRemoteDescription(new RTCSessionDescription(signal.sdp))
+            .then(() => pc.createAnswer())
+            .then((answer) => pc.setLocalDescription(answer).then(() => answer))
+            .then((answer) => {
+              send({
+                type: "voice.signal",
+                space_id: spaceId,
+                channel_id: channel.id,
+                target_user_id: senderId,
+                signal: { type: "answer", sdp: answer },
+              });
+            })
+            .catch(() => {
+              cleanupPeer(senderId);
+            });
+        } else if (signal.type === "answer" && signal.sdp) {
+          const pc = peerConnectionsRef.current.get(senderId);
+          if (pc) {
+            pc.setRemoteDescription(new RTCSessionDescription(signal.sdp)).catch(() => {});
+          }
+        } else if (signal.type === "candidate" && signal.candidate) {
+          const pc = peerConnectionsRef.current.get(senderId);
+          if (pc) {
+            pc.addIceCandidate(new RTCIceCandidate(signal.candidate)).catch(() => {});
+          }
+        }
       }
     },
   });
@@ -247,6 +387,7 @@ export function VoiceRoom({
   // Leave Voice Channel
   const handleLeaveVoice = () => {
     stopAudioAnalyser();
+    cleanupAllPeers();
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => track.stop());
