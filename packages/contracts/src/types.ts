@@ -2218,6 +2218,10 @@ export interface ConversationMessageResponse {
   shared_post?: SharedPostPreview | null;
   shared_event_id?: string | null;
   shared_event?: SharedEventPreview | null;
+  snap_mode?: "none" | "view_once" | "allow_replay" | string;
+  snap_view_count?: number;
+  snap_viewed_at?: string | null;
+  snap_expired?: boolean;
   created_at: string;
 }
 
@@ -2244,6 +2248,18 @@ export interface SendConversationMessageRequest {
   media_asset_ids?: string[];
   shared_post_id?: string | null;
   shared_event_id?: string | null;
+  snap_mode?: "none" | "view_once" | "allow_replay";
+}
+
+export interface OpenSnapResponse {
+  message_id: string;
+  conversation_id: string;
+  snap_mode: string;
+  snap_view_count: number;
+  snap_viewed_at: string;
+  snap_expired: boolean;
+  media_asset_ids: string[];
+  body: string;
 }
 
 export interface BlockResponse {
@@ -2277,6 +2293,7 @@ export interface DiscoveredEvent {
   short_description?: string | null;
   category?: string | null;
   tags: string[];
+  banner_url?: string | null;
   starts_at: string;
   ends_at: string;
   time_zone: string;
@@ -2308,6 +2325,8 @@ export interface DiscoveredPerson {
   skills: string[];
   interests: string[];
   is_private: boolean;
+  is_following?: boolean;
+  follow_status?: string | null;
 }
 
 export interface DiscoveredContent {
@@ -2382,6 +2401,112 @@ export interface TieredPresenceStatusResponse {
   active_users_count: number;
   is_tiered: boolean;
   threshold: number;
+}
+
+// Phase 11: Stories, Moments Archive, Highlights & Status Notes
+export interface SocialAuthorSummary {
+  id: string;
+  username?: string | null;
+  display_name: string;
+  avatar_asset_id?: string | null;
+}
+
+export interface CreateStoryRequest {
+  media_url: string;
+  mime_type?: string;
+  caption?: string | null;
+  visibility?: "public" | "followers" | "space";
+  story_kind?: "story" | "instant";
+  space_id?: string | null;
+  is_archived?: boolean;
+}
+
+export interface StoryItemResponse {
+  id: string;
+  author_id: string;
+  author: SocialAuthorSummary;
+  space_id?: string | null;
+  space_title?: string | null;
+  visibility: string;
+  story_kind: string;
+  media_url: string;
+  mime_type: string;
+  caption?: string | null;
+  is_archived: boolean;
+  likes_count: number;
+  views_count: number;
+  viewed_by_me: boolean;
+  liked_by_me: boolean;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface StoryGroupResponse {
+  group_key: string;
+  group_type: "user" | "space";
+  label: string;
+  subtitle?: string | null;
+  user?: SocialAuthorSummary | null;
+  space_id?: string | null;
+  has_unviewed: boolean;
+  items: StoryItemResponse[];
+}
+
+export interface HighlightItemResponse {
+  id: string;
+  highlight_id: string;
+  story_id?: string | null;
+  media_url: string;
+  mime_type: string;
+  caption?: string | null;
+  position: number;
+  created_at: string;
+}
+
+export interface HighlightResponse {
+  id: string;
+  owner_user_id?: string | null;
+  space_id?: string | null;
+  title: string;
+  cover_url?: string | null;
+  items: HighlightItemResponse[];
+  created_at: string;
+}
+
+export interface CreateHighlightRequest {
+  title: string;
+  space_id?: string | null;
+  cover_url?: string | null;
+  story_ids?: string[];
+  media_items?: Array<{ media_url: string; caption?: string | null; mime_type?: string }>;
+}
+
+export interface CreateMomentsRecapRequest {
+  story_ids: string[];
+  title?: string | null;
+  body?: string | null;
+  visibility?: "public" | "followers" | "space";
+  target_space_id?: string | null;
+}
+
+export interface MomentsRecapResponse {
+  post_id: string;
+  media_count: number;
+  created_at: string;
+}
+
+export interface UpsertStatusNoteRequest {
+  note_text: string;
+  emoji?: string | null;
+}
+
+export interface StatusNoteResponse {
+  user_id: string;
+  user: SocialAuthorSummary;
+  note_text: string;
+  emoji?: string | null;
+  expires_at: string;
+  updated_at: string;
 }
 
 

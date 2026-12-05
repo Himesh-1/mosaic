@@ -1,14 +1,17 @@
 import difflib
 from datetime import datetime, timezone
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_, and_, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from apps.api.src.auth.session import get_session_and_user
 from apps.api.src.database import get_db
+from apps.api.src.models.follow import Follow
 from apps.api.src.models.public_event import PublicEvent
+from apps.api.src.models.session import DeviceSession
 from apps.api.src.models.space import Space
 from apps.api.src.models.membership import Membership
 from apps.api.src.models.user import User
@@ -61,6 +64,7 @@ class DiscoveredEvent(BaseModel):
     short_description: Optional[str] = None
     category: Optional[str] = None
     tags: List[str] = []
+    banner_url: Optional[str] = None
     starts_at: datetime
     ends_at: datetime
     time_zone: str
@@ -92,6 +96,8 @@ class DiscoveredPerson(BaseModel):
     skills: List[str] = []
     interests: List[str] = []
     is_private: bool = False
+    is_following: bool = False
+    follow_status: Optional[str] = None
 
 
 class DiscoveredPostAuthor(BaseModel):
@@ -138,10 +144,12 @@ async def search_discover(
     starts_before: Optional[datetime] = Query(None, description="Events starting before date"),
     limit: int = Query(20, ge=1, le=50, description="Max results per category"),
     db: AsyncSession = Depends(get_db),
+    session_user: Optional[Tuple[DeviceSession, User]] = Depends(get_session_and_user),
 ) -> UnifiedSearchResponse:
     """
     Unified search across Public Events, Communities, People, and Public Content.
     """
+    viewer_id = session_user[1].id if session_user else None
     search_type_clean = search_type.lower().strip()
     if search_type_clean not in {"all", "events", "communities", "people", "content"}:
         raise HTTPException(
@@ -242,6 +250,7 @@ async def search_discover(
                     short_description=ev.short_description,
                     category=ev.category,
                     tags=ev.tags if isinstance(ev.tags, list) else [],
+                    banner_url=ev.banner_url,
                     starts_at=ev.starts_at,
                     ends_at=ev.ends_at,
                     time_zone=ev.time_zone,
@@ -257,6 +266,17 @@ async def search_discover(
                 key=lambda e: _compute_relevance(e.title, e.short_description, clean_q),
                 reverse=True,
             )
+        else:
+            # Place upcoming/live events before past events when browsing without a query
+            now_utc = datetime.now(timezone.utc)
+
+            def _event_browse_key(ev: DiscoveredEvent) -> tuple:
+                ends = ev.ends_at if ev.ends_at.tzinfo else ev.ends_at.replace(tzinfo=timezone.utc)
+                starts = ev.starts_at if ev.starts_at.tzinfo else ev.starts_at.replace(tzinfo=timezone.utc)
+                is_past = ends < now_utc
+                return (1 if is_past else 0, -starts.timestamp() if is_past else starts.timestamp())
+
+            discovered_events.sort(key=_event_browse_key)
 
     # 2. Search Communities (Space where space_type='community' and is_public=True)
     if search_type_clean in {"all", "communities"}:
@@ -380,7 +400,8 @@ async def search_discover(
             ]
             stmt_people = stmt_people.where(or_(*cat_people_clauses))
 
-        stmt_people = stmt_people.order_by(User.created_at.desc()).limit(limit)
+        pool_limit = limit if clean_q else min(limit * 3, 60)
+        stmt_people = stmt_people.order_by(User.created_at.desc()).limit(pool_limit)
         res_people = await db.execute(stmt_people)
         people_found = list(res_people.scalars().all())
 
@@ -395,9 +416,39 @@ async def search_discover(
                 if _fuzzy_token_match(cand.username, clean_q) or _fuzzy_token_match(cand.display_name, clean_q) or _fuzzy_token_match(cand.bio, clean_q):
                     people_found.append(cand)
 
+        if not clean_q:
+            # Surface profiles with handles/bios/skills ahead of incomplete bare accounts
+            def _profile_completeness(u: User) -> tuple:
+                has_skills = bool(isinstance(u.skills, list) and len(u.skills) > 0) or bool(
+                    isinstance(u.interests, list) and len(u.interests) > 0
+                )
+                score = (
+                    (4 if u.username else 0)
+                    + (3 if u.bio else 0)
+                    + (2 if has_skills else 0)
+                    + (1 if u.avatar_asset_id else 0)
+                )
+                created_ts = u.created_at.timestamp() if u.created_at else 0.0
+                return (score, created_ts)
+
+            people_found.sort(key=_profile_completeness, reverse=True)
+            people_found = people_found[:limit]
+
+        follow_map: Dict[str, str] = {}
+        if viewer_id and people_found:
+            target_ids = [p.id for p in people_found]
+            f_stmt = select(Follow.following_id, Follow.status).where(
+                Follow.follower_id == viewer_id,
+                Follow.following_id.in_(target_ids),
+            )
+            f_rows = (await db.execute(f_stmt)).all()
+            for f_id, f_status in f_rows:
+                follow_map[f_id] = f_status
+
         for p in people_found:
             skills_list = p.skills if isinstance(p.skills, list) else []
             interests_list = p.interests if isinstance(p.interests, list) else []
+            f_status = follow_map.get(p.id)
 
             discovered_people.append(
                 DiscoveredPerson(
@@ -409,7 +460,20 @@ async def search_discover(
                     skills=skills_list,
                     interests=interests_list,
                     is_private=p.is_private,
+                    is_following=f_status in {"accepted", "pending"},
+                    follow_status=f_status,
                 )
+            )
+
+        if not clean_q and viewer_id:
+            # In browse mode, rank unfollowed complete profiles first for Instagram-style suggestions
+            discovered_people.sort(
+                key=lambda dp: (
+                    1 if (dp.username and not dp.is_following and dp.id != viewer_id) else 0,
+                    1 if dp.username else 0,
+                    1 if dp.bio else 0,
+                ),
+                reverse=True,
             )
 
         if clean_q:

@@ -1,35 +1,43 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
-  Compass,
-  Search,
-  X,
+  ArrowRight,
+  ArrowUpRight,
   Calendar,
-  MapPin,
-  Users,
-  Sparkles,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
   Flame,
+  Gamepad2,
+  Globe,
+  Heart,
+  Layers,
+  MapPin,
+  Mountain,
+  Music,
+  Palette,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Trophy,
   UserCheck,
   UserPlus,
-  Heart,
-  MessageCircle,
-  ArrowRight,
-  Play,
-  Tag,
-  ExternalLink,
-  Layers,
-  ArrowBigUp,
+  Users,
+  X,
+  type LucideIcon,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 import type {
+  DiscoveredCommunity,
+  DiscoveredContent,
+  DiscoveredEvent,
+  DiscoveredPerson,
   UnifiedSearchParams,
   UnifiedSearchResponse,
-  DiscoveredEvent,
-  DiscoveredCommunity,
-  DiscoveredPerson,
-  DiscoveredContent,
 } from "@mosaic/contracts";
 import { Header } from "../../components/Header";
 import { Avatar } from "../../components/Avatar";
@@ -40,473 +48,1294 @@ import { useAuth } from "../../context/AuthContext";
 import { useToast } from "../../context/ToastContext";
 import { getSpaceCoverGradient } from "../../lib/spaceCover";
 
-type CategoryFilter = "all" | "hackathons" | "fests" | "communities" | "people" | "trending";
-type ResultTab = "all" | "events" | "communities" | "people" | "content";
+type DiscoverView =
+  | "all"
+  | "events"
+  | "people"
+  | "communities"
+  | "hackathons"
+  | "music"
+  | "gaming"
+  | "content";
+type WhenFilter = "anytime" | "today" | "week" | "month";
 
-const CATEGORY_PILLS: { id: CategoryFilter; label: string; icon: any }[] = [
-  { id: "all", label: "All", icon: Compass },
-  { id: "hackathons", label: "Hackathons", icon: Sparkles },
-  { id: "fests", label: "Fests & Shows", icon: Calendar },
-  { id: "communities", label: "Communities", icon: Users },
-  { id: "people", label: "Creators & People", icon: UserPlus },
-  { id: "trending", label: "Trending", icon: Flame },
+const VALID_VIEWS: DiscoverView[] = [
+  "all",
+  "events",
+  "people",
+  "communities",
+  "hackathons",
+  "music",
+  "gaming",
+  "content",
 ];
 
-export default function DiscoverPage() {
+const CATEGORY_TABS: Array<{ id: DiscoverView; label: string; icon: LucideIcon }> = [
+  { id: "all", label: "For You", icon: Compass },
+  { id: "events", label: "Events", icon: Calendar },
+  { id: "people", label: "People", icon: Users },
+  { id: "communities", label: "Communities", icon: Layers },
+  { id: "hackathons", label: "Hackathons", icon: Trophy },
+  { id: "music", label: "Music & Shows", icon: Music },
+  { id: "gaming", label: "Gaming", icon: Gamepad2 },
+  { id: "content", label: "Feed Highlights", icon: Flame },
+];
+
+const INTEREST_CATEGORIES: Array<{
+  id: string;
+  title: string;
+  subtitle: string;
+  targetView: DiscoverView;
+  icon: LucideIcon;
+}> = [
+  {
+    id: "hackathons",
+    title: "Hackathons & Builders",
+    subtitle: "48h sprints, AI demos & local builder jams",
+    targetView: "hackathons",
+    icon: Trophy,
+  },
+  {
+    id: "music",
+    title: "Concerts & Acoustic Nights",
+    subtitle: "Open-air gigs, indie songwriters & showcases",
+    targetView: "music",
+    icon: Music,
+  },
+  {
+    id: "tech",
+    title: "Workshops & Summits",
+    subtitle: "Deep-dive talks, hardware labs & design reviews",
+    targetView: "events",
+    icon: Layers,
+  },
+  {
+    id: "gaming",
+    title: "Gaming & LAN Nights",
+    subtitle: "Co-op tournaments & local watch parties",
+    targetView: "gaming",
+    icon: Gamepad2,
+  },
+  {
+    id: "communities",
+    title: "Open Community Spaces",
+    subtitle: "Ongoing topic channels & shared galleries",
+    targetView: "communities",
+    icon: Users,
+  },
+  {
+    id: "art",
+    title: "Art, Film & Culture",
+    subtitle: "Gallery walks, zine swaps & creative showcases",
+    targetView: "events",
+    icon: Palette,
+  },
+];
+
+const SPACE_FORMATS: Array<{
+  id: string;
+  title: string;
+  description: string;
+  badge: string;
+  icon: LucideIcon;
+}> = [
+  {
+    id: "trip",
+    title: "Trips & Treks",
+    description: "Packing lists, route notes, shared albums & offline sync.",
+    badge: "Outdoor",
+    icon: Mountain,
+  },
+  {
+    id: "event",
+    title: "Event Gatherings",
+    description: "Live stage reactions, schedules, polls & guest channels.",
+    badge: "Events",
+    icon: Calendar,
+  },
+  {
+    id: "hackathon",
+    title: "Hackathon Squads",
+    description: "Sprint boards, direct browser file drop & dev chat.",
+    badge: "Builders",
+    icon: Trophy,
+  },
+  {
+    id: "club",
+    title: "Watch & Music Clubs",
+    description: "Weekly picks, threads, voice rooms & shared playlists.",
+    badge: "Culture",
+    icon: Music,
+  },
+];
+
+const POPULAR_CITIES: Array<{ city: string; label: string; tag: string; isOnline?: boolean }> = [
+  { city: "Bengaluru", label: "Bengaluru", tag: "Tech, indie gigs & builder hubs" },
+  { city: "Mumbai", label: "Mumbai", tag: "Film, live shows & studio nights" },
+  { city: "Delhi", label: "Delhi NCR", tag: "Design, cultural fests & meetups" },
+  { city: "Hyderabad", label: "Hyderabad", tag: "AI communities & maker jams" },
+  { city: "Pune", label: "Pune", tag: "Acoustic evenings & student labs" },
+  { city: "", label: "Online Events", tag: "Remote streams & global sprints", isOnline: true },
+];
+
+const DISMISSED_PEOPLE_KEY = "mosaic_discover_dismissed_people_v1";
+const SAVED_EVENTS_KEY = "mosaic_discover_saved_events_v1";
+
+function getWhenBounds(when: WhenFilter): { starts_after?: string; starts_before?: string } {
+  if (when === "anytime") return {};
+  const now = new Date();
+  const end = new Date(now);
+  if (when === "today") {
+    end.setHours(23, 59, 59, 999);
+  } else if (when === "week") {
+    end.setDate(end.getDate() + 7);
+  } else if (when === "month") {
+    end.setMonth(end.getMonth() + 1);
+  }
+  return {
+    starts_after: now.toISOString(),
+    starts_before: end.toISOString(),
+  };
+}
+
+function formatMonthDay(dateStr: string): { month: string; day: string } | null {
+  try {
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return null;
+    return {
+      month: d.toLocaleDateString(undefined, { month: "short" }).toUpperCase(),
+      day: String(d.getDate()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatDateTimeLine(dateStr: string, city?: string | null, venue?: string | null): string {
+  try {
+    const d = new Date(dateStr);
+    const datePart = d.toLocaleDateString(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+    const place = city || venue || "Online";
+    return `${datePart} · ${place}`;
+  } catch {
+    return city || venue || "Online";
+  }
+}
+
+function formatShortDate(dateStr: string): string {
+  try {
+    return new Date(dateStr).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return dateStr;
+  }
+}
+
+function isCuratedProfile(person: DiscoveredPerson): boolean {
+  const hasHandle = Boolean(person.username && person.username.trim().length > 0);
+  const hasDetails = Boolean(
+    (person.bio && person.bio.trim().length > 0) ||
+      (person.skills && person.skills.length > 0) ||
+      (person.interests && person.interests.length > 0) ||
+      person.avatar_asset_id
+  );
+  return hasHandle && hasDetails;
+}
+
+function DiscoverSkeleton() {
+  return (
+    <div className="disc2-skeleton-grid" aria-label="Loading Discover" role="status">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="disc2-skeleton-card" />
+      ))}
+    </div>
+  );
+}
+
+function DiscoverPageContent() {
+  const searchParams = useSearchParams();
+  const rawTab = searchParams.get("tab") as DiscoverView | null;
+  const initialView: DiscoverView = rawTab && VALID_VIEWS.includes(rawTab) ? rawTab : "all";
+
   const { user: currentUser } = useAuth();
   const { toast } = useToast();
   const [isAuthOpen, setIsAuthOpen] = useState(false);
 
-  // Search input state & debounce
+  // Separate search state for Explore/Events vs People
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
-  const [activeTab, setActiveTab] = useState<ResultTab>("all");
   const [cityFilter, setCityFilter] = useState("");
+  const [debouncedCity, setDebouncedCity] = useState("");
+  const [whenFilter, setWhenFilter] = useState<WhenFilter>("anytime");
+  const [showFiltersPopover, setShowFiltersPopover] = useState(false);
 
-  // Track following IDs locally for immediate UI feedback
-  const [followingMap, setFollowingMap] = useState<Record<string, boolean>>({});
+  const [peopleSearchTerm, setPeopleSearchTerm] = useState("");
+  const [debouncedPeopleSearch, setDebouncedPeopleSearch] = useState("");
+
+  const [activeView, setActiveView] = useState<DiscoverView>(initialView);
+  const [heroIndex, setHeroIndex] = useState(0);
+
+  const [followOverrides, setFollowOverrides] = useState<
+    Record<string, { isFollowing: boolean; status: string | null }>
+  >({});
   const [followingLoading, setFollowingLoading] = useState<Record<string, boolean>>({});
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  const [savedEventIds, setSavedEventIds] = useState<Set<string>>(new Set());
+
+  const tabRefs = useRef<Partial<Record<DiscoverView, HTMLButtonElement | null>>>({});
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedSearch(searchTerm.trim());
-    }, 280);
-    return () => clearTimeout(handler);
+    try {
+      const savedPeople = window.localStorage.getItem(DISMISSED_PEOPLE_KEY);
+      if (savedPeople) {
+        const parsed = JSON.parse(savedPeople);
+        if (Array.isArray(parsed)) setDismissedIds(new Set(parsed));
+      }
+      const savedEvents = window.localStorage.getItem(SAVED_EVENTS_KEY);
+      if (savedEvents) {
+        const parsed = JSON.parse(savedEvents);
+        if (Array.isArray(parsed)) setSavedEventIds(new Set(parsed));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showFiltersPopover) return;
+    const onOutside = (e: PointerEvent) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+        setShowFiltersPopover(false);
+      }
+    };
+    document.addEventListener("pointerdown", onOutside);
+    return () => document.removeEventListener("pointerdown", onOutside);
+  }, [showFiltersPopover]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 240);
+    return () => clearTimeout(t);
   }, [searchTerm]);
 
-  // Determine query parameters based on filters
-  const searchParams = useMemo<UnifiedSearchParams>(() => {
-    let typeParam: UnifiedSearchParams["type"] = "all";
-    let catParam: string | undefined = undefined;
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedCity(cityFilter.trim()), 240);
+    return () => clearTimeout(t);
+  }, [cityFilter]);
 
-    if (selectedCategory === "hackathons") {
-      catParam = "hackathon";
-    } else if (selectedCategory === "fests") {
-      catParam = "fest";
-    } else if (selectedCategory === "communities") {
-      typeParam = "communities";
-    } else if (selectedCategory === "people") {
-      typeParam = "people";
-    } else if (selectedCategory === "trending") {
-      typeParam = "content";
-    }
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedPeopleSearch(peopleSearchTerm.trim()), 240);
+    return () => clearTimeout(t);
+  }, [peopleSearchTerm]);
 
-    if (activeTab !== "all") {
-      typeParam = activeTab;
-    }
+  const isPeopleTab = activeView === "people";
 
-    return {
-      q: debouncedSearch || undefined,
-      category: catParam,
-      type: typeParam,
-      city: cityFilter.trim() || undefined,
-      limit: 24,
-    };
-  }, [debouncedSearch, selectedCategory, activeTab, cityFilter]);
+  const queryCategory =
+    activeView === "hackathons"
+      ? "hackathon"
+      : activeView === "music"
+      ? "fest"
+      : activeView === "gaming"
+      ? "gaming"
+      : undefined;
 
-  const {
-    data: searchData,
-    isLoading,
-    isError,
-    refetch,
-  } = useQuery<UnifiedSearchResponse>({
-    queryKey: ["unified-search", searchParams],
-    queryFn: () => api.searchDiscover(searchParams),
-    staleTime: 1000 * 30, // 30 seconds
+  // Baseline overview query for Spotlight + Right Rail
+  const overviewQuery = useQuery<UnifiedSearchResponse>({
+    queryKey: ["discover", "overview", currentUser?.id ?? "anon"],
+    queryFn: () => api.searchDiscover({ type: "all", limit: 16 }),
+    staleTime: 1000 * 60,
     retry: 1,
   });
+
+  // Active filtered Explore query
+  const exploreQueryParams = useMemo<UnifiedSearchParams>(() => {
+    const bounds = getWhenBounds(whenFilter);
+    return {
+      q: debouncedSearch || undefined,
+      category: queryCategory,
+      type: "all",
+      city: debouncedCity || undefined,
+      starts_after: bounds.starts_after,
+      starts_before: bounds.starts_before,
+      limit: 24,
+    };
+  }, [debouncedSearch, queryCategory, debouncedCity, whenFilter]);
+
+  const exploreQuery = useQuery<UnifiedSearchResponse>({
+    queryKey: ["discover", "explore", exploreQueryParams, currentUser?.id ?? "anon"],
+    queryFn: () => api.searchDiscover(exploreQueryParams),
+    enabled: !isPeopleTab,
+    staleTime: 1000 * 30,
+    placeholderData: keepPreviousData,
+    retry: 1,
+  });
+
+  // Dedicated independent People search query
+  const peopleQueryParams = useMemo<UnifiedSearchParams>(
+    () => ({
+      q: debouncedPeopleSearch || undefined,
+      type: "people",
+      limit: 24,
+    }),
+    [debouncedPeopleSearch]
+  );
+
+  const peopleQuery = useQuery<UnifiedSearchResponse>({
+    queryKey: ["discover", "people", peopleQueryParams, currentUser?.id ?? "anon"],
+    queryFn: () => api.searchDiscover(peopleQueryParams),
+    enabled: isPeopleTab,
+    staleTime: 1000 * 30,
+    placeholderData: keepPreviousData,
+    retry: 1,
+  });
+
+  const activeQuery = isPeopleTab ? peopleQuery : exploreQuery;
+  const isLoading = activeQuery.isLoading;
+  const isError = activeQuery.isError;
+  const refetch = activeQuery.refetch;
+
+  const events = useMemo(() => exploreQuery.data?.events ?? [], [exploreQuery.data]);
+  const communities = useMemo(() => exploreQuery.data?.communities ?? [], [exploreQuery.data]);
+  const content = useMemo(() => exploreQuery.data?.content ?? [], [exploreQuery.data]);
+
+  const overviewEvents = useMemo(() => overviewQuery.data?.events ?? [], [overviewQuery.data]);
+  const overviewCommunities = useMemo(
+    () => overviewQuery.data?.communities ?? [],
+    [overviewQuery.data]
+  );
+
+  const spotlightEvents = overviewEvents.length > 0 ? overviewEvents.slice(0, 4) : events.slice(0, 4);
+  const safeHeroIndex = spotlightEvents.length > 0 ? heroIndex % spotlightEvents.length : 0;
+  const activeHeroEvent = spotlightEvents[safeHeroIndex] ?? null;
+
+  const hackathonRailEvents = useMemo(
+    () =>
+      overviewEvents
+        .filter((ev) => {
+          const cat = (ev.category || "").toLowerCase();
+          const title = ev.title.toLowerCase();
+          const tags = (ev.tags || []).join(" ").toLowerCase();
+          return (
+            cat.includes("hack") ||
+            cat.includes("tech") ||
+            title.includes("hack") ||
+            tags.includes("hack")
+          );
+        })
+        .slice(0, 3),
+    [overviewEvents]
+  );
+
+  const rawPeople = useMemo(
+    () => (isPeopleTab ? peopleQuery.data?.people ?? [] : exploreQuery.data?.people ?? []),
+    [isPeopleTab, peopleQuery.data, exploreQuery.data]
+  );
+
+  const isSearchMode = isPeopleTab ? Boolean(debouncedPeopleSearch) : Boolean(debouncedSearch);
+
+  const curatedPeople = useMemo(() => {
+    if (isSearchMode) return rawPeople;
+    return rawPeople.filter((p) => {
+      if (currentUser && p.id === currentUser.id) return false;
+      if (dismissedIds.has(p.id)) return false;
+      return isCuratedProfile(p);
+    });
+  }, [rawPeople, isSearchMode, currentUser, dismissedIds]);
+
+  const selectView = (nextView: DiscoverView) => {
+    setActiveView(nextView);
+    if (nextView === "people") setShowFiltersPopover(false);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (nextView === "all") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", nextView);
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  };
+
+  const applyCityQuickFilter = (city: string) => {
+    setCityFilter(city);
+    setDebouncedCity(city);
+    selectView("events");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const clearAllFilters = () => {
+    if (isPeopleTab) {
+      setPeopleSearchTerm("");
+      setDebouncedPeopleSearch("");
+      return;
+    }
+    setSearchTerm("");
+    setDebouncedSearch("");
+    setCityFilter("");
+    setDebouncedCity("");
+    setWhenFilter("anytime");
+    selectView("all");
+  };
+
+  const toggleSaveEvent = (eventId: string) => {
+    setSavedEventIds((prev) => {
+      const next = new Set(prev);
+      const added = !next.has(eventId);
+      if (added) next.add(eventId);
+      else next.delete(eventId);
+      try {
+        window.localStorage.setItem(SAVED_EVENTS_KEY, JSON.stringify([...next].slice(-50)));
+      } catch {
+        // ignore
+      }
+      toast.success(added ? "Saved to your interested events" : "Removed from saved events");
+      return next;
+    });
+  };
 
   const handleFollowUser = async (userId: string) => {
     if (!currentUser) {
       setIsAuthOpen(true);
-      toast.info("Sign in to follow creators and friends.");
+      toast.info("Sign in to follow creators and hosts.");
       return;
     }
     setFollowingLoading((prev) => ({ ...prev, [userId]: true }));
-
     try {
       const res = await api.followUser(userId, `follow-${userId}-${Date.now()}`);
-      setFollowingMap((prev) => ({ ...prev, [userId]: res.status === "following" || res.status === "pending" }));
-      toast.success(res.status === "pending" ? "Follow request sent" : res.status === "following" ? "Following!" : "Updated follow status");
-    } catch (err: any) {
-      toast.error(err.message || "Failed to update follow status.");
+      const activeFollow = Boolean(
+        res.following || res.status === "accepted" || res.status === "pending"
+      );
+      setFollowOverrides((prev) => ({
+        ...prev,
+        [userId]: { isFollowing: activeFollow, status: res.status },
+      }));
+      toast.success(
+        res.status === "pending"
+          ? "Follow request sent"
+          : activeFollow
+          ? "Following!"
+          : "Unfollowed"
+      );
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to update follow status.");
     } finally {
       setFollowingLoading((prev) => ({ ...prev, [userId]: false }));
     }
   };
 
-  const clearAllFilters = () => {
-    setSearchTerm("");
-    setDebouncedSearch("");
-    setSelectedCategory("all");
-    setActiveTab("all");
-    setCityFilter("");
+  const handleDismissPerson = (personId: string) => {
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(personId);
+      try {
+        window.localStorage.setItem(DISMISSED_PEOPLE_KEY, JSON.stringify([...next].slice(-40)));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
-  const hasActiveFilters = Boolean(
-    searchTerm || selectedCategory !== "all" || cityFilter || activeTab !== "all"
-  );
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % CATEGORY_TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + CATEGORY_TABS.length) % CATEGORY_TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = CATEGORY_TABS.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const target = CATEGORY_TABS[nextIdx];
+    selectView(target.id);
+    tabRefs.current[target.id]?.focus();
+  };
 
-  const events = searchData?.events || [];
-  const communities = searchData?.communities || [];
-  const people = searchData?.people || [];
-  const content = searchData?.content || [];
-  const totalCount = searchData?.total_matches || (events.length + communities.length + people.length + content.length);
+  const hasActiveFilter = isPeopleTab
+    ? Boolean(peopleSearchTerm)
+    : Boolean(searchTerm || cityFilter || whenFilter !== "anytime" || activeView !== "all");
+
+  const activeFilterCount = (cityFilter ? 1 : 0) + (whenFilter !== "anytime" ? 1 : 0);
 
   return (
     <div className="public-page" style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
+      {/* Existing Header navbar preserved completely untouched */}
       <Header onOpenAuth={() => setIsAuthOpen(true)} />
 
-      <main className="mosaic-page-main">
-        {/* Hero Header */}
-        <section className="mosaic-page-hero">
-          <div>
-            <div className="mosaic-page-eyebrow">
-              <Compass size={14} aria-hidden="true" />
-              <span>Unified Discover</span>
-            </div>
-            <h1 className="mosaic-page-title">
-              Explore What&rsquo;s Happening
+      <main className="mosaic-page-main disc2-shell">
+        {/* === ROW 1: SPLIT HERO + EDITORIAL SPOTLIGHT === */}
+        <section className="disc2-hero-grid" aria-label="Discover highlight">
+          <div className="disc2-hero-left">
+            <h1 className="disc2-hero-title">
+              Explore events, spaces, and{" "}
+              <span className="disc2-hero-accent">people near you.</span>
             </h1>
-            <p className="mosaic-page-subtitle">
-              Find events, join active community spaces, meet creators, and see trending ideas.
+
+            <p className="disc2-hero-subtitle">
+              Real-world gatherings, local communities, and active groups across Mosaic.
             </p>
+
+            {/* Context-Aware Search Bar (Separate People search omits City/When) */}
+            <div className="disc2-search-wrap" ref={filterPopoverRef}>
+              <div className="disc2-search-bar">
+                <Search size={17} className="disc2-search-icon" aria-hidden="true" />
+                {isPeopleTab ? (
+                  <input
+                    type="text"
+                    aria-label="Search people by name, @username, or skill"
+                    placeholder="Search people by name, @username, or skill..."
+                    value={peopleSearchTerm}
+                    onChange={(e) => setPeopleSearchTerm(e.target.value)}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    aria-label="Search events, communities, or topics"
+                    placeholder="Search events, communities, or topics..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                  />
+                )}
+
+                {(isPeopleTab ? peopleSearchTerm : searchTerm) && (
+                  <button
+                    type="button"
+                    onClick={() => (isPeopleTab ? setPeopleSearchTerm("") : setSearchTerm(""))}
+                    className="mosaic-clear-icon-btn"
+                    aria-label="Clear search"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                )}
+
+                {!isPeopleTab && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFiltersPopover((v) => !v)}
+                    className={`disc2-filter-trigger ${activeFilterCount > 0 || showFiltersPopover ? "is-active" : ""}`}
+                    aria-label="Filter by city and date"
+                    aria-expanded={showFiltersPopover}
+                    title="Filter by city & date"
+                  >
+                    <SlidersHorizontal size={16} aria-hidden="true" />
+                    {activeFilterCount > 0 && (
+                      <span className="disc2-filter-dot">{activeFilterCount}</span>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {!isPeopleTab && showFiltersPopover && (
+                <div className="disc2-filter-popover" role="region" aria-label="Event location and date filters">
+                  <label className="disc2-popover-field">
+                    <span>City or location</span>
+                    <div className="disc2-popover-input">
+                      <MapPin size={14} aria-hidden="true" />
+                      <input
+                        type="text"
+                        placeholder="e.g. Bengaluru"
+                        value={cityFilter}
+                        onChange={(e) => setCityFilter(e.target.value)}
+                      />
+                    </div>
+                  </label>
+                  <label className="disc2-popover-field">
+                    <span>When</span>
+                    <select
+                      value={whenFilter}
+                      onChange={(e) => setWhenFilter(e.target.value as WhenFilter)}
+                    >
+                      <option value="anytime">Anytime</option>
+                      <option value="today">Today</option>
+                      <option value="week">This week</option>
+                      <option value="month">This month</option>
+                    </select>
+                  </label>
+                  <div className="disc2-popover-footer">
+                    <button type="button" onClick={clearAllFilters} className="disc2-popover-reset">
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFiltersPopover(false)}
+                      className="disc2-popover-done"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
-          <Link href="/events/create" style={{ textDecoration: "none" }}>
-            <Button variant="primary" size="md">
-              + Organize an Event
-            </Button>
-          </Link>
-        </section>
+          {/* Right Featured Event Spotlight Card */}
+          <div className="disc2-spotlight-card">
+            {activeHeroEvent ? (
+              <>
+                <div className="disc2-spotlight-bg">
+                  {activeHeroEvent.banner_url ? (
+                    <img
+                      src={activeHeroEvent.banner_url}
+                      alt={activeHeroEvent.title}
+                      className="disc2-spotlight-img"
+                    />
+                  ) : (
+                    <div className="disc2-spotlight-matte" />
+                  )}
+                  <div className="disc2-spotlight-scrim" />
+                </div>
 
-        {/* Instant Search Bar & Location Filter */}
-        <section
-          className="mosaic-panel"
-          style={{
-            marginBottom: "20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "16px",
-          }}
-        >
-          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center" }}>
-            {/* Search Input */}
-            <div className="mosaic-input-shell" style={{ flex: "2 1 280px" }}>
-              <Search size={18} style={{ color: "var(--mosaic-color-text-secondary)", flexShrink: 0 }} aria-hidden="true" />
-              <input
-                type="text"
-                aria-label="Search public Events"
-                placeholder="Search events, communities, people, or topics..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-              {searchTerm && (
-                <button
-                  type="button"
-                  onClick={() => setSearchTerm("")}
-                  className="mosaic-clear-icon-btn"
-                  aria-label="Clear search text"
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              )}
-            </div>
+                <div className="disc2-spotlight-content">
+                  <div className="disc2-spotlight-top">
+                    <span className="disc2-spotlight-date-pill">
+                      <Calendar size={12} aria-hidden="true" />
+                      <span>
+                        {formatShortDate(activeHeroEvent.starts_at)}
+                        {activeHeroEvent.city ? ` · ${activeHeroEvent.city}` : ""}
+                      </span>
+                    </span>
+                    {spotlightEvents.length > 1 && (
+                      <span className="disc2-spotlight-counter">
+                        {safeHeroIndex + 1} / {spotlightEvents.length}
+                      </span>
+                    )}
+                  </div>
 
-            {/* City / Location Input */}
-            <div className="mosaic-input-shell" style={{ flex: "1 1 200px" }}>
-              <MapPin size={18} style={{ color: "var(--mosaic-color-text-secondary)", flexShrink: 0 }} aria-hidden="true" />
-              <input
-                type="text"
-                aria-label="Filter by city or location"
-                placeholder="City or location"
-                value={cityFilter}
-                onChange={(e) => setCityFilter(e.target.value)}
-              />
-              {cityFilter && (
-                <button
-                  type="button"
-                  onClick={() => setCityFilter("")}
-                  className="mosaic-clear-icon-btn"
-                  aria-label="Clear city filter"
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              )}
-            </div>
+                  <h2 className="disc2-spotlight-title">{activeHeroEvent.title}</h2>
+                  {activeHeroEvent.short_description && (
+                    <p className="disc2-spotlight-desc">{activeHeroEvent.short_description}</p>
+                  )}
 
-            {hasActiveFilters && (
-              <Button variant="ghost" size="sm" onClick={clearAllFilters}>
-                Clear filters
-              </Button>
+                  <div className="disc2-spotlight-bottom">
+                    <Link
+                      href={`/events/${encodeURIComponent(activeHeroEvent.slug)}`}
+                      className="disc2-spotlight-cta"
+                    >
+                      <span>
+                        {activeHeroEvent.registration_policy &&
+                        activeHeroEvent.registration_policy !== "disabled"
+                          ? "Register Now"
+                          : "View Event"}
+                      </span>
+                      <ArrowRight size={15} aria-hidden="true" />
+                    </Link>
+
+                    {spotlightEvents.length > 1 && (
+                      <div className="disc2-spotlight-nav">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHeroIndex(
+                              (i) => (i - 1 + spotlightEvents.length) % spotlightEvents.length
+                            )
+                          }
+                          aria-label="Previous featured event"
+                        >
+                          <ChevronLeft size={16} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHeroIndex((i) => (i + 1) % spotlightEvents.length)}
+                          aria-label="Next featured event"
+                        >
+                          <ChevronRight size={16} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="disc2-spotlight-bg">
+                <div className="disc2-spotlight-matte" />
+                <div className="disc2-spotlight-content">
+                  <div className="disc2-spotlight-top">
+                    <span className="disc2-spotlight-date-pill">
+                      <Calendar size={12} aria-hidden="true" />
+                      <span>Featured</span>
+                    </span>
+                  </div>
+                  <h2 className="disc2-spotlight-title">Host a Public Event</h2>
+                  <p className="disc2-spotlight-desc">
+                    Publish a public landing page with cover photography, schedules, and registration.
+                  </p>
+                  <div className="disc2-spotlight-bottom">
+                    <Link href="/events/create" className="disc2-spotlight-cta">
+                      <span>Organize Event</span>
+                      <ArrowRight size={15} aria-hidden="true" />
+                    </Link>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
-
-          {/* Category Filter Pills */}
-          <div className="mosaic-pill-row">
-            {CATEGORY_PILLS.map((pill) => {
-              const Icon = pill.icon;
-              const isActive = selectedCategory === pill.id;
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(pill.id);
-                    if (pill.id === "communities") setActiveTab("communities");
-                    else if (pill.id === "people") setActiveTab("people");
-                    else if (pill.id === "trending") setActiveTab("content");
-                    else setActiveTab("all");
-                  }}
-                  className={`mosaic-pill ${isActive ? "is-active" : ""}`}
-                >
-                  <Icon size={14} aria-hidden="true" />
-                  <span>{pill.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </section>
 
-        {/* Results Navigation Tabs */}
-        <section className="mosaic-tab-bar">
-          <div className="mosaic-tab-list" role="tablist" aria-label="Search result types">
-            {(
-              [
-                { id: "all", label: "All Results", count: totalCount },
-                { id: "events", label: "Events", count: events.length },
-                { id: "communities", label: "Communities", count: communities.length },
-                { id: "people", label: "People", count: people.length },
-                { id: "content", label: "Content", count: content.length },
-              ] as const
-            ).map((tab) => {
-              const isTabActive = activeTab === tab.id;
+        {/* === ROW 2: CATEGORY PILL STRIP === */}
+        <section className="disc2-cat-bar" aria-label="Discover categories">
+          <div className="disc2-cat-pills" role="tablist" aria-label="Category tabs">
+            {CATEGORY_TABS.map((tab, idx) => {
+              const Icon = tab.icon;
+              const isActive = activeView === tab.id;
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
                   type="button"
                   role="tab"
-                  aria-selected={isTabActive}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`mosaic-tab-btn ${isTabActive ? "is-active" : ""}`}
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => selectView(tab.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  className={`disc2-cat-pill ${isActive ? "is-active" : ""}`}
                 >
+                  <Icon size={15} aria-hidden="true" />
                   <span>{tab.label}</span>
-                  <span className="mosaic-tab-count">{tab.count}</span>
                 </button>
               );
             })}
           </div>
 
-          {searchData && (
-            <div style={{ fontSize: "0.8125rem", color: "var(--mosaic-color-text-secondary)", paddingBottom: "8px" }}>
-              {totalCount} {totalCount === 1 ? "result" : "results"} found
-            </div>
-          )}
+          <div className="disc2-cat-right">
+            {hasActiveFilter && (
+              <button type="button" onClick={clearAllFilters} className="disc2-reset-link">
+                Reset
+              </button>
+            )}
+            <Link href="/events/create" className="disc2-explore-all-pill">
+              <Plus size={14} aria-hidden="true" />
+              <span>Organize</span>
+            </Link>
+          </div>
         </section>
 
-        {/* Loading State */}
-        {isLoading && (
-          <div
-            style={{
-              padding: "60px 20px",
-              textAlign: "center",
-              color: "var(--mosaic-color-text-secondary)",
-            }}
-          >
-            <div
-              style={{
-                display: "inline-block",
-                width: "36px",
-                height: "36px",
-                border: "3px solid var(--mosaic-color-border-subtle)",
-                borderTopColor: "var(--mosaic-color-brand-primary)",
-                borderRadius: "50%",
-                animation: "spin 0.8s linear infinite",
-                marginBottom: "12px",
-              }}
-            />
-            <p style={{ margin: 0, fontSize: "0.9375rem" }}>Searching events, communities & people...</p>
-          </div>
-        )}
+        {/* Loading / Error */}
+        {isLoading && <DiscoverSkeleton />}
 
-        {/* Error State */}
-        {isError && (
-          <div
-            style={{
-              padding: "40px 20px",
-              textAlign: "center",
-              background: "var(--mosaic-color-surface)",
-              borderRadius: "var(--mosaic-radius-lg)",
-              border: "1px solid var(--mosaic-color-border-subtle)",
-            }}
-          >
-            <h3 style={{ margin: "0 0 8px" }}>Could not load search results</h3>
-            <p style={{ color: "var(--mosaic-color-text-secondary)", margin: "0 0 16px" }}>
-              Please check your connection and try again.
-            </p>
-            <Button variant="secondary" onClick={() => refetch()}>
-              Retry
+        {!isLoading && isError && (
+          <div className="feed-empty-card">
+            <h3 className="feed-empty-title">Could not load Discover</h3>
+            <p className="feed-empty-desc">Check your connection and try again.</p>
+            <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>Retry</span>
             </Button>
           </div>
         )}
 
-        {/* Results Content */}
+        {/* === ROW 3+: SCROLLABLE MULTI-BAND CONTENT === */}
         {!isLoading && !isError && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "36px" }}>
-            {/* Empty State */}
-            {totalCount === 0 && (
-              <div className="mosaic-empty-state">
-                <div className="mosaic-empty-state-icon">
-                  <Search size={24} aria-hidden="true" />
+          <div key={activeView} className="feed-tab-panel" role="tabpanel">
+            {activeView === "all" && (
+              <div className="disc2-scroll-stack">
+                {/* BAND A: Trending Near You + Right Rail */}
+                <div className="disc2-bento-layout">
+                  <div className="disc2-bento-main">
+                    <section className="disc2-section">
+                      <div className="disc2-section-header">
+                        <h2 className="disc2-section-title">
+                          <Calendar size={17} aria-hidden="true" />
+                          <span>{debouncedCity ? `Events in ${debouncedCity}` : "Trending Near You"}</span>
+                        </h2>
+                        {events.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => selectView("events")}
+                            className="disc2-see-all"
+                          >
+                            <span>See all</span>
+                            <ArrowRight size={13} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      {events.length === 0 ? (
+                        <div className="disc2-empty-inline">
+                          <p>
+                            {hasActiveFilter
+                              ? "No events matched these filters."
+                              : "No public events listed yet. Host one with custom cover artwork."}
+                          </p>
+                          {hasActiveFilter ? (
+                            <Button variant="secondary" size="sm" onClick={clearAllFilters}>
+                              Reset filters
+                            </Button>
+                          ) : (
+                            <Link href="/events/create" className="disc2-inline-cta">
+                              <Plus size={14} /> Organize Event
+                            </Link>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="disc2-photo-grid">
+                          {events.slice(0, 6).map((ev) => (
+                            <EditorialEventCard
+                              key={ev.id}
+                              event={ev}
+                              isSaved={savedEventIds.has(ev.id)}
+                              onToggleSave={() => toggleSaveEvent(ev.id)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+
+                  {/* Right Rail */}
+                  <aside className="disc2-bento-rail" aria-label="Popular communities and hackathons">
+                    <div className="disc2-rail-card">
+                      <div className="disc2-section-header">
+                        <h2 className="disc2-rail-title">
+                          <Users size={15} aria-hidden="true" />
+                          <span>Popular Communities</span>
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => selectView("communities")}
+                          className="disc2-see-all"
+                        >
+                          <span>See all</span>
+                          <ArrowRight size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      {(communities.length > 0 ? communities : overviewCommunities).length === 0 ? (
+                        <div className="disc2-rail-empty">
+                          <p>No public community spaces yet. Launch an open hub for your topic.</p>
+                          <Link href="/create" className="disc2-rail-join-btn">
+                            Create Space
+                          </Link>
+                        </div>
+                      ) : (
+                        <div className="disc2-rail-list">
+                          {(communities.length > 0 ? communities : overviewCommunities)
+                            .slice(0, 4)
+                            .map((comm) => (
+                              <CommunityRailRow key={comm.id} community={comm} />
+                            ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="disc2-rail-card">
+                      <div className="disc2-section-header">
+                        <h2 className="disc2-rail-title">
+                          <Trophy size={15} aria-hidden="true" />
+                          <span>Upcoming Hackathons</span>
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => selectView("hackathons")}
+                          className="disc2-see-all"
+                        >
+                          <span>See all</span>
+                          <ArrowRight size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      {hackathonRailEvents.length === 0 ? (
+                        <div className="disc2-rail-empty">
+                          <p>No hackathons scheduled right now. Start a builder sprint for your team.</p>
+                          <Link href="/events/create" className="disc2-rail-join-btn">
+                            Organize
+                          </Link>
+                        </div>
+                      ) : (
+                        <div className="disc2-rail-list">
+                          {hackathonRailEvents.map((ev) => (
+                            <HackathonRailRow key={ev.id} event={ev} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </aside>
                 </div>
-                <h3 style={{ margin: "0 0 8px", fontSize: "1.125rem", fontWeight: 700, color: "var(--mosaic-color-text-primary)" }}>No results found</h3>
-                <p style={{ margin: "0 0 16px", color: "var(--mosaic-color-text-secondary)", fontSize: "0.875rem" }}>
-                  We couldn’t find matches for &ldquo;{debouncedSearch || selectedCategory}&rdquo;. Try another keyword or clear filters.
-                </p>
-                {hasActiveFilters && (
-                  <Button variant="secondary" size="sm" onClick={clearAllFilters}>
-                    Clear all filters
-                  </Button>
+
+                {/* BAND B: Browse by Interest */}
+                <section className="disc2-section" aria-label="Browse by category">
+                  <div className="disc2-section-header">
+                    <h2 className="disc2-section-title">
+                      <Compass size={17} aria-hidden="true" />
+                      <span>Browse by Interest</span>
+                    </h2>
+                  </div>
+                  <div className="disc2-interest-grid">
+                    {INTEREST_CATEGORIES.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            selectView(item.targetView);
+                            if (typeof window !== "undefined") {
+                              window.scrollTo({ top: 0, behavior: "smooth" });
+                            }
+                          }}
+                          className="disc2-interest-card"
+                        >
+                          <span className="disc2-interest-icon">
+                            <Icon size={18} aria-hidden="true" />
+                          </span>
+                          <div className="disc2-interest-copy">
+                            <strong>{item.title}</strong>
+                            <span>{item.subtitle}</span>
+                          </div>
+                          <ArrowUpRight size={15} className="disc2-interest-arrow" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* BAND C: Explore by City & Online */}
+                <section className="disc2-section" aria-label="Explore by city">
+                  <div className="disc2-section-header">
+                    <h2 className="disc2-section-title">
+                      <MapPin size={17} aria-hidden="true" />
+                      <span>Explore Cities &amp; Hubs</span>
+                    </h2>
+                  </div>
+                  <div className="disc2-cities-grid">
+                    {POPULAR_CITIES.map((hub) => (
+                      <button
+                        key={hub.label}
+                        type="button"
+                        onClick={() => applyCityQuickFilter(hub.city)}
+                        className={`disc2-city-card ${cityFilter === hub.city ? "is-active" : ""}`}
+                      >
+                        <span className="disc2-city-icon">
+                          {hub.isOnline ? <Globe size={16} /> : <MapPin size={16} />}
+                        </span>
+                        <div className="disc2-city-copy">
+                          <strong>{hub.label}</strong>
+                          <span>{hub.tag}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                {/* BAND D: Launch a Space by Format */}
+                <section className="disc2-section" aria-label="Start a Space">
+                  <div className="disc2-section-header">
+                    <h2 className="disc2-section-title">
+                      <Layers size={17} aria-hidden="true" />
+                      <span>Start a Space for Your Group</span>
+                    </h2>
+                    <Link href="/create" className="disc2-see-all">
+                      <span>All options</span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </Link>
+                  </div>
+                  <div className="disc2-formats-grid">
+                    {SPACE_FORMATS.map((fmt) => {
+                      const Icon = fmt.icon;
+                      return (
+                        <Link key={fmt.id} href="/create" className="disc2-format-card">
+                          <div className="disc2-format-top">
+                            <span className="disc2-format-icon">
+                              <Icon size={17} aria-hidden="true" />
+                            </span>
+                            <span className="disc2-format-badge">{fmt.badge}</span>
+                          </div>
+                          <h3>{fmt.title}</h3>
+                          <p>{fmt.description}</p>
+                          <span className="disc2-format-cta">
+                            Create Space <ArrowRight size={12} aria-hidden="true" />
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* BAND E: Suggested Creators */}
+                {curatedPeople.length > 0 && (
+                  <section className="disc2-section">
+                    <div className="disc2-section-header">
+                      <h2 className="disc2-section-title">
+                        <Users size={17} aria-hidden="true" />
+                        <span>{isSearchMode ? "Matching People" : "Suggested Creators"}</span>
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => selectView("people")}
+                        className="disc2-see-all"
+                      >
+                        <span>See all</span>
+                        <ArrowRight size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="discover-ig-strip">
+                      {curatedPeople.slice(0, 8).map((person) => {
+                        const override = followOverrides[person.id];
+                        const isFollowing = override
+                          ? override.isFollowing
+                          : Boolean(person.is_following);
+                        const followStatus = override
+                          ? override.status
+                          : person.follow_status ?? null;
+                        return (
+                          <InstagramCreatorTile
+                            key={person.id}
+                            person={person}
+                            showDismiss={!isSearchMode}
+                            isFollowing={isFollowing}
+                            followStatus={followStatus}
+                            isLoading={Boolean(followingLoading[person.id])}
+                            onFollow={() => void handleFollowUser(person.id)}
+                            onDismiss={() => handleDismissPerson(person.id)}
+                          />
+                        );
+                      })}
+                    </div>
+                  </section>
                 )}
+
+                {/* BAND F: From the Feed */}
+                {content.length > 0 && (
+                  <section className="disc2-section">
+                    <div className="disc2-section-header">
+                      <h2 className="disc2-section-title">
+                        <Flame size={17} aria-hidden="true" />
+                        <span>From the Feed</span>
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => selectView("content")}
+                        className="disc2-see-all"
+                      >
+                        <span>See all</span>
+                        <ArrowRight size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="disc2-photo-grid">
+                      {content.slice(0, 3).map((post) => (
+                        <ContentPostTile key={post.id} post={post} />
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* BAND G: Clean Matte Bottom Callout */}
+                <section className="disc2-footer-band" aria-label="Participate on Mosaic">
+                  <div className="disc2-footer-copy">
+                    <h3>Bring your next gathering onto Mosaic</h3>
+                    <p>
+                      Host a public event, spin up an invite-only Space with direct peer file transfer, or join live discussions on the Feed.
+                    </p>
+                  </div>
+                  <div className="disc2-footer-actions">
+                    <Link href="/events/create" className="disc2-btn-primary">
+                      <Plus size={14} aria-hidden="true" />
+                      <span>Organize Event</span>
+                    </Link>
+                    <Link href="/feed" className="disc2-btn-secondary">
+                      <span>Open Feed</span>
+                    </Link>
+                  </div>
+                </section>
               </div>
             )}
 
-            {/* 1. Events Section */}
-            {(activeTab === "all" || activeTab === "events") && events.length > 0 && (
-              <section>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px" }}>
-                  <h2 style={{ fontSize: "1.25rem", fontWeight: 800, margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
-                    <Calendar size={20} color="var(--mosaic-color-brand-primary)" aria-hidden="true" />
-                    Public Events
+            {/* PEOPLE TAB */}
+            {activeView === "people" && (
+              <section className="disc2-section">
+                <div className="disc2-section-header">
+                  <h2 className="disc2-section-title">
+                    <Users size={17} aria-hidden="true" />
+                    <span>
+                      {debouncedPeopleSearch
+                        ? `People matching "${debouncedPeopleSearch}"`
+                        : "Suggested People"}
+                    </span>
                   </h2>
-                  {activeTab === "all" && events.length > 6 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("events")}
-                      style={{ background: "none", border: "none", color: "var(--mosaic-color-brand-primary)", fontWeight: 600, fontSize: "0.875rem", cursor: "pointer" }}
-                    >
-                      View all ({events.length}) &rarr;
-                    </button>
-                  )}
+                  <span className="disc2-count-muted">{curatedPeople.length}</span>
                 </div>
 
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))",
-                    gap: "16px",
-                  }}
-                >
-                  {events.map((event) => (
-                    <EventDiscoveryCard key={event.id} event={event} />
-                  ))}
-                </div>
+                {curatedPeople.length === 0 ? (
+                  <div className="feed-empty-card">
+                    <div className="feed-empty-icon">
+                      <Users size={22} aria-hidden="true" />
+                    </div>
+                    <h3 className="feed-empty-title">
+                      {debouncedPeopleSearch
+                        ? `No people matched "${debouncedPeopleSearch}"`
+                        : "Search for creators & friends"}
+                    </h3>
+                    <p className="feed-empty-desc">
+                      {debouncedPeopleSearch
+                        ? "Try searching by display name, @username, bio, or skill."
+                        : "Use the search bar above to find anyone on Mosaic by name, @username, or interest."}
+                    </p>
+                    {debouncedPeopleSearch && (
+                      <Button variant="secondary" size="sm" onClick={clearAllFilters}>
+                        Clear search
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="discover-people-grid">
+                    {curatedPeople.map((person) => {
+                      const override = followOverrides[person.id];
+                      const isFollowing = override
+                        ? override.isFollowing
+                        : Boolean(person.is_following);
+                      const followStatus = override
+                        ? override.status
+                        : person.follow_status ?? null;
+                      return (
+                        <InstagramCreatorTile
+                          key={person.id}
+                          person={person}
+                          showDismiss={!debouncedPeopleSearch}
+                          isFollowing={isFollowing}
+                          followStatus={followStatus}
+                          isLoading={Boolean(followingLoading[person.id])}
+                          onFollow={() => void handleFollowUser(person.id)}
+                          onDismiss={() => handleDismissPerson(person.id)}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             )}
 
-            {/* 2. Communities Section */}
-            {(activeTab === "all" || activeTab === "communities") && communities.length > 0 && (
-              <section>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px" }}>
-                  <h2 style={{ fontSize: "1.25rem", fontWeight: 800, margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
-                    <Users size={20} color="var(--mosaic-color-brand-primary)" aria-hidden="true" />
-                    Community Spaces
+            {/* EVENTS / HACKATHONS / MUSIC / GAMING TABS */}
+            {(activeView === "events" ||
+              activeView === "hackathons" ||
+              activeView === "music" ||
+              activeView === "gaming") && (
+              <section className="disc2-section">
+                <div className="disc2-section-header">
+                  <h2 className="disc2-section-title">
+                    <Compass size={17} aria-hidden="true" />
+                    <span>
+                      {activeView === "hackathons"
+                        ? "Hackathons & Builder Jams"
+                        : activeView === "music"
+                        ? "Music, Fests & Live Shows"
+                        : activeView === "gaming"
+                        ? "Gaming & Esports"
+                        : debouncedCity
+                        ? `Public Events in ${debouncedCity}`
+                        : "All Public Events"}
+                    </span>
                   </h2>
-                  {activeTab === "all" && communities.length > 6 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("communities")}
-                      style={{ background: "none", border: "none", color: "var(--mosaic-color-brand-primary)", fontWeight: 600, fontSize: "0.875rem", cursor: "pointer" }}
-                    >
-                      View all ({communities.length}) &rarr;
-                    </button>
-                  )}
+                  <span className="disc2-count-muted">{events.length}</span>
                 </div>
 
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))",
-                    gap: "16px",
-                  }}
-                >
-                  {communities.map((comm) => (
-                    <CommunityDiscoveryCard key={comm.id} community={comm} />
-                  ))}
-                </div>
+                {events.length === 0 ? (
+                  <div className="feed-empty-card">
+                    <div className="feed-empty-icon">
+                      <Calendar size={22} aria-hidden="true" />
+                    </div>
+                    <h3 className="feed-empty-title">No matching events</h3>
+                    <p className="feed-empty-desc">
+                      Try clearing your search filters or host an event in this category.
+                    </p>
+                    <div className="feed-empty-actions">
+                      {hasActiveFilter ? (
+                        <Button variant="secondary" size="sm" onClick={clearAllFilters}>
+                          Reset filters
+                        </Button>
+                      ) : (
+                        <Link href="/events/create" className="feed-empty-primary-link">
+                          <Plus size={15} aria-hidden="true" />
+                          <span>Organize Event</span>
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="disc2-photo-grid disc2-photo-grid--3col">
+                    {events.map((ev) => (
+                      <EditorialEventCard
+                        key={ev.id}
+                        event={ev}
+                        isSaved={savedEventIds.has(ev.id)}
+                        onToggleSave={() => toggleSaveEvent(ev.id)}
+                      />
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
-            {/* 3. People Section */}
-            {(activeTab === "all" || activeTab === "people") && people.length > 0 && (
-              <section>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px" }}>
-                  <h2 style={{ fontSize: "1.25rem", fontWeight: 800, margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
-                    <UserPlus size={20} color="var(--mosaic-color-brand-primary)" aria-hidden="true" />
-                    Creators & People
+            {/* COMMUNITIES TAB */}
+            {activeView === "communities" && (
+              <section className="disc2-section">
+                <div className="disc2-section-header">
+                  <h2 className="disc2-section-title">
+                    <Layers size={17} aria-hidden="true" />
+                    <span>Community Spaces</span>
                   </h2>
-                  {activeTab === "all" && people.length > 8 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("people")}
-                      style={{ background: "none", border: "none", color: "var(--mosaic-color-brand-primary)", fontWeight: 600, fontSize: "0.875rem", cursor: "pointer" }}
-                    >
-                      View all ({people.length}) &rarr;
-                    </button>
-                  )}
+                  <span className="disc2-count-muted">{communities.length}</span>
                 </div>
 
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 260px), 1fr))",
-                    gap: "16px",
-                  }}
-                >
-                  {people.map((person) => (
-                    <PersonDiscoveryCard
-                      key={person.id}
-                      person={person}
-                      isFollowing={Boolean(followingMap[person.id])}
-                      isLoading={Boolean(followingLoading[person.id])}
-                      onFollow={() => handleFollowUser(person.id)}
-                    />
-                  ))}
-                </div>
+                {communities.length === 0 ? (
+                  <div className="feed-empty-card">
+                    <div className="feed-empty-icon">
+                      <Layers size={22} aria-hidden="true" />
+                    </div>
+                    <h3 className="feed-empty-title">No Public Communities Yet</h3>
+                    <p className="feed-empty-desc">
+                      Launch a public Space for builders, musicians, or local crews to gather.
+                    </p>
+                    <Link href="/create" className="feed-empty-primary-link">
+                      <Plus size={15} aria-hidden="true" />
+                      <span>Create Community Space</span>
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="disc2-photo-grid disc2-photo-grid--3col">
+                    {communities.map((comm) => (
+                      <CommunityFullCard key={comm.id} community={comm} />
+                    ))}
+                  </div>
+                )}
               </section>
             )}
 
-            {/* 4. Content Section */}
-            {(activeTab === "all" || activeTab === "content") && content.length > 0 && (
-              <section>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "16px" }}>
-                  <h2 style={{ fontSize: "1.25rem", fontWeight: 800, margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
-                    <Flame size={20} color="var(--mosaic-color-brand-primary)" aria-hidden="true" />
-                    Trending Content & Discussions
+            {/* FEED HIGHLIGHTS TAB */}
+            {activeView === "content" && (
+              <section className="disc2-section">
+                <div className="disc2-section-header">
+                  <h2 className="disc2-section-title">
+                    <Flame size={17} aria-hidden="true" />
+                    <span>Feed Highlights</span>
                   </h2>
-                  {activeTab === "all" && content.length > 6 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("content")}
-                      style={{ background: "none", border: "none", color: "var(--mosaic-color-brand-primary)", fontWeight: 600, fontSize: "0.875rem", cursor: "pointer" }}
-                    >
-                      View all ({content.length}) &rarr;
-                    </button>
-                  )}
+                  <span className="disc2-count-muted">{content.length}</span>
                 </div>
 
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))",
-                    gap: "16px",
-                  }}
-                >
-                  {content.map((post) => (
-                    <ContentDiscoveryCard key={post.id} post={post} />
-                  ))}
-                </div>
+                {content.length === 0 ? (
+                  <div className="feed-empty-card">
+                    <div className="feed-empty-icon">
+                      <Flame size={22} aria-hidden="true" />
+                    </div>
+                    <h3 className="feed-empty-title">No Feed Highlights Yet</h3>
+                    <p className="feed-empty-desc">
+                      Share a public post, discussion, or vertical reel from the Feed to appear here.
+                    </p>
+                    <Link href="/feed" className="feed-empty-primary-link">
+                      <Flame size={15} aria-hidden="true" />
+                      <span>Open Feed</span>
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="disc2-photo-grid disc2-photo-grid--3col">
+                    {content.map((post) => (
+                      <ContentPostTile key={post.id} post={post} />
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </div>
@@ -517,437 +1346,299 @@ export default function DiscoverPage() {
   );
 }
 
+export default function DiscoverPage() {
+  return (
+    <Suspense
+      fallback={
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
+          Loading Discover…
+        </div>
+      }
+    >
+      <DiscoverPageContent />
+    </Suspense>
+  );
+}
+
 // -------------------------------------------------------------
-// Sub-components: Cards
+// Sub-components: District / Airbnb Clean Photo-First Cards
 // -------------------------------------------------------------
 
-function EventDiscoveryCard({ event }: { event: DiscoveredEvent }) {
-  const formatEventDate = (dateStr: string) => {
-    try {
-      const d = new Date(dateStr);
-      return d.toLocaleDateString(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-      });
-    } catch {
-      return dateStr;
-    }
-  };
+function EditorialEventCard({
+  event,
+  isSaved,
+  onToggleSave,
+}: {
+  event: DiscoveredEvent;
+  isSaved: boolean;
+  onToggleSave: () => void;
+}) {
+  const stamp = formatMonthDay(event.starts_at);
+  const metaLine = formatDateTimeLine(event.starts_at, event.city, event.venue_name);
+  const hasReg = event.registration_policy && event.registration_policy !== "disabled";
 
   return (
-    <article
-      className="mosaic-card mosaic-card--interactive"
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-      }}
-    >
-      <div style={{ padding: "16px 18px", flex: 1, display: "flex", flexDirection: "column" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "10px" }}>
-          {event.category && (
-            <span
-              style={{
-                fontSize: "0.75rem",
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-                padding: "2px 8px",
-                borderRadius: "999px",
-                background: "var(--mosaic-color-brand-subtle)",
-                color: "var(--mosaic-color-brand-primary)",
-              }}
-            >
-              {event.category}
-            </span>
-          )}
-          <span style={{ fontSize: "0.8125rem", color: "var(--mosaic-color-text-secondary)", fontWeight: 600, display: "flex", alignItems: "center", gap: "4px" }}>
-            <Calendar size={13} /> {formatEventDate(event.starts_at)}
-          </span>
+    <article className="disc2-clean-card">
+      <div className="disc2-clean-media">
+        {event.banner_url ? (
+          <img src={event.banner_url} alt={event.title} className="disc2-clean-img" />
+        ) : (
+          <div className="disc2-clean-placeholder" aria-hidden="true">
+            <Calendar size={26} />
+          </div>
+        )}
+
+        {stamp && (
+          <div className="disc2-clean-date">
+            <span className="disc2-clean-month">{stamp.month}</span>
+            <span className="disc2-clean-day">{stamp.day}</span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSave();
+          }}
+          className={`disc2-clean-heart ${isSaved ? "is-saved" : ""}`}
+          aria-label={isSaved ? "Remove saved event" : "Save event"}
+        >
+          <Heart size={14} fill={isSaved ? "currentColor" : "none"} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="disc2-clean-body">
+        <div className="disc2-clean-kicker">
+          <span>{metaLine}</span>
+          {event.category && <span className="disc2-clean-cat">{event.category}</span>}
         </div>
 
-        <h3 style={{ fontSize: "1.125rem", fontWeight: 800, margin: "0 0 6px", lineHeight: 1.3 }}>
-          <Link
-            href={`/events/${encodeURIComponent(event.slug)}`}
-            style={{ color: "var(--mosaic-color-text-primary)", textDecoration: "none" }}
-          >
+        <h3 className="disc2-clean-title">
+          <Link href={`/events/${encodeURIComponent(event.slug)}`} className="discover-stretched-link">
             {event.title}
           </Link>
         </h3>
 
         {event.short_description && (
-          <p
-            style={{
-              fontSize: "0.875rem",
-              color: "var(--mosaic-color-text-secondary)",
-              margin: "0 0 12px",
-              lineHeight: 1.4,
-              flex: 1,
-              display: "-webkit-box",
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-            }}
+          <p className="disc2-clean-desc">{event.short_description}</p>
+        )}
+
+        <div className="disc2-clean-footer">
+          <span className="disc2-clean-venue">
+            {event.venue_name || event.city || "Public Event"}
+          </span>
+          <Link
+            href={
+              event.associated_space_id
+                ? `/spaces/${event.associated_space_id}`
+                : `/events/${encodeURIComponent(event.slug)}`
+            }
+            className="disc2-clean-cta"
           >
-            {event.short_description}
-          </p>
-        )}
-
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "0.8125rem", color: "var(--mosaic-color-text-muted)", marginTop: "auto" }}>
-          {event.city && (
-            <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-              <MapPin size={13} /> {event.city}
-            </span>
-          )}
-          {event.registration_policy && event.registration_policy !== "disabled" && (
-            <span style={{ display: "flex", alignItems: "center", gap: "3px", color: "var(--mosaic-color-brand-primary)", fontWeight: 600 }}>
-              <Tag size={12} /> Tickets Available
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div
-        style={{
-          padding: "12px 18px",
-          background: "var(--mosaic-color-surface-sunken)",
-          borderTop: "1px solid var(--mosaic-color-border-subtle)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "8px",
-        }}
-      >
-        <Link href={`/events/${encodeURIComponent(event.slug)}`} style={{ textDecoration: "none", flex: 1 }}>
-          <Button variant="secondary" size="sm" style={{ width: "100%" }}>
-            View Details
-          </Button>
-        </Link>
-
-        {event.associated_space_id && (
-          <Link href={`/spaces/${event.associated_space_id}`} style={{ textDecoration: "none", flex: 1 }}>
-            <Button variant="primary" size="sm" style={{ width: "100%" }}>
-              Enter Space &rarr;
-            </Button>
+            <span>{hasReg ? "Join" : "View"}</span>
+            <ArrowRight size={12} aria-hidden="true" />
           </Link>
-        )}
+        </div>
       </div>
     </article>
   );
 }
 
-function CommunityDiscoveryCard({ community }: { community: DiscoveredCommunity }) {
+function CommunityRailRow({ community }: { community: DiscoveredCommunity }) {
+  const targetSlug = community.custom_slug || community.slug || community.id;
   const coverGradient = getSpaceCoverGradient(community.cover_color);
 
   return (
-    <article
-      className="mosaic-card mosaic-card--interactive"
-      style={{
-        overflow: "hidden",
-        display: "flex",
-        flexDirection: "column",
-      }}
-    >
-      {/* Top Banner */}
-      <div
-        style={{
-          height: "52px",
-          background: coverGradient,
-        }}
-      />
+    <div className="disc2-rail-row">
+      <div className="disc2-rail-thumb" style={{ background: coverGradient }}>
+        <Layers size={16} aria-hidden="true" />
+      </div>
+      <div className="disc2-rail-info">
+        <Link href={`/spaces/${targetSlug}`} className="disc2-rail-name">
+          {community.title}
+        </Link>
+        <span className="disc2-rail-sub">
+          {community.member_count} {community.member_count === 1 ? "member" : "members"}
+        </span>
+      </div>
+      <Link href={`/spaces/${targetSlug}`} className="disc2-rail-join-btn">
+        Join
+      </Link>
+    </div>
+  );
+}
 
-      <div style={{ padding: "16px 18px", flex: 1, display: "flex", flexDirection: "column" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-          <span
-            style={{
-              fontSize: "0.6875rem",
-              fontWeight: 700,
-              textTransform: "uppercase",
-              padding: "2px 6px",
-              borderRadius: "4px",
-              background: "var(--mosaic-color-surface-sunken)",
-              color: "var(--mosaic-color-text-secondary)",
-            }}
-          >
-            {community.event_type}
-          </span>
-          <span style={{ fontSize: "0.8125rem", color: "var(--mosaic-color-text-secondary)", display: "flex", alignItems: "center", gap: "4px", fontWeight: 600 }}>
-            <Users size={13} /> {community.member_count} {community.member_count === 1 ? "member" : "members"}
+function HackathonRailRow({ event }: { event: DiscoveredEvent }) {
+  return (
+    <div className="disc2-rail-row">
+      <div className="disc2-rail-thumb disc2-rail-thumb--neutral">
+        {event.banner_url ? (
+          <img src={event.banner_url} alt={event.title} />
+        ) : (
+          <Trophy size={16} aria-hidden="true" />
+        )}
+      </div>
+      <div className="disc2-rail-info">
+        <Link href={`/events/${encodeURIComponent(event.slug)}`} className="disc2-rail-name">
+          {event.title}
+        </Link>
+        <span className="disc2-rail-sub">
+          {formatShortDate(event.starts_at)} · {event.city || "Online"}
+        </span>
+      </div>
+      <Link href={`/events/${encodeURIComponent(event.slug)}`} className="disc2-rail-join-btn">
+        Register →
+      </Link>
+    </div>
+  );
+}
+
+function CommunityFullCard({ community }: { community: DiscoveredCommunity }) {
+  const targetSlug = community.custom_slug || community.slug || community.id;
+  const coverGradient = getSpaceCoverGradient(community.cover_color);
+
+  return (
+    <article className="disc2-clean-card">
+      <div className="disc2-clean-media" style={{ background: coverGradient }}>
+        <span className="disc2-clean-date" style={{ top: "auto", bottom: "10px", padding: "3px 8px" }}>
+          <span className="disc2-clean-month" style={{ color: "#f8fafc" }}>{community.event_type}</span>
+        </span>
+      </div>
+      <div className="disc2-clean-body">
+        <div className="disc2-clean-kicker">
+          <span>
+            {community.member_count} {community.member_count === 1 ? "member" : "members"}
           </span>
         </div>
-
-        <h3 style={{ fontSize: "1.125rem", fontWeight: 800, margin: "0 0 6px" }}>
-          <Link
-            href={`/spaces/${community.id}`}
-            style={{ color: "var(--mosaic-color-text-primary)", textDecoration: "none" }}
-          >
+        <h3 className="disc2-clean-title">
+          <Link href={`/spaces/${targetSlug}`} className="discover-stretched-link">
             {community.title}
           </Link>
         </h3>
-
-        {community.description && (
-          <p
-            style={{
-              fontSize: "0.875rem",
-              color: "var(--mosaic-color-text-secondary)",
-              margin: "0 0 16px",
-              lineHeight: 1.4,
-              flex: 1,
-              display: "-webkit-box",
-              WebkitLineClamp: 3,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-            }}
-          >
-            {community.description}
-          </p>
-        )}
-
-        <div style={{ marginTop: "auto" }}>
-          <Link href={`/spaces/${community.id}`} style={{ textDecoration: "none" }}>
-            <Button variant="primary" size="sm" style={{ width: "100%" }}>
-              Join Community
-            </Button>
-          </Link>
-        </div>
+        {community.description && <p className="disc2-clean-desc">{community.description}</p>}
       </div>
     </article>
   );
 }
 
-function PersonDiscoveryCard({
+function InstagramCreatorTile({
   person,
+  showDismiss,
   isFollowing,
+  followStatus,
   isLoading,
   onFollow,
+  onDismiss,
 }: {
   person: DiscoveredPerson;
+  showDismiss: boolean;
   isFollowing: boolean;
+  followStatus: string | null;
   isLoading: boolean;
   onFollow: () => void;
+  onDismiss: () => void;
 }) {
+  const profileHref = person.username ? `/${encodeURIComponent(person.username)}` : null;
+
   return (
-    <article
-      className="mosaic-card mosaic-card--interactive"
-      style={{
-        padding: "16px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "12px",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-        <Link href={person.username ? `/${person.username}` : "#"} style={{ textDecoration: "none" }}>
-          <Avatar name={person.display_name} size="md" />
-        </Link>
-
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <Link
-            href={person.username ? `/${person.username}` : "#"}
-            style={{
-              fontSize: "0.9375rem",
-              fontWeight: 700,
-              color: "var(--mosaic-color-text-primary)",
-              textDecoration: "none",
-              display: "block",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {person.display_name}
-          </Link>
-          {person.username && (
-            <span style={{ fontSize: "0.8125rem", color: "var(--mosaic-color-text-secondary)" }}>
-              @{person.username}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {person.bio && (
-        <p
-          style={{
-            fontSize: "0.8125rem",
-            color: "var(--mosaic-color-text-secondary)",
-            margin: 0,
-            lineHeight: 1.4,
-            display: "-webkit-box",
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: "vertical",
-            overflow: "hidden",
-          }}
-        >
-          {person.bio}
-        </p>
-      )}
-
-      {person.skills && person.skills.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
-          {person.skills.slice(0, 3).map((skill, i) => (
-            <span
-              key={i}
-              style={{
-                fontSize: "0.6875rem",
-                padding: "2px 6px",
-                borderRadius: "4px",
-                background: "var(--mosaic-color-surface-sunken)",
-                color: "var(--mosaic-color-text-secondary)",
-                fontWeight: 600,
-              }}
-            >
-              #{skill}
-            </span>
-          ))}
-          {person.skills.length > 3 && (
-            <span style={{ fontSize: "0.6875rem", color: "var(--mosaic-color-text-muted)" }}>
-              +{person.skills.length - 3}
-            </span>
-          )}
-        </div>
-      )}
-
-      <div style={{ marginTop: "auto", display: "flex", gap: "8px" }}>
+    <article className="discover-ig-card">
+      {showDismiss && (
         <button
           type="button"
-          onClick={onFollow}
-          disabled={isLoading}
-          className={`mosaic-pill ${!isFollowing ? "is-active" : ""}`}
-          style={{
-            flex: 1,
-            justifyContent: "center",
-            borderRadius: "var(--mosaic-radius-md)",
-          }}
+          onClick={onDismiss}
+          className="discover-ig-dismiss"
+          aria-label={`Dismiss ${person.display_name}`}
+          title="Dismiss suggestion"
         >
-          {isFollowing ? (
-            <>
-              <UserCheck size={14} /> Following
-            </>
-          ) : (
-            <>
-              <UserPlus size={14} /> Follow
-            </>
-          )}
+          <X size={13} aria-hidden="true" />
         </button>
+      )}
 
-        <Link href={person.username ? `/${person.username}` : "#"} style={{ textDecoration: "none" }}>
-          <Button variant="secondary" size="sm">
-            Profile
-          </Button>
-        </Link>
+      <div className="discover-ig-avatar-ring">
+        <Avatar name={person.display_name} size="lg" />
       </div>
+
+      <div className="discover-ig-info">
+        {profileHref ? (
+          <Link href={profileHref} className="discover-ig-name discover-stretched-link">
+            {person.display_name}
+          </Link>
+        ) : (
+          <span className="discover-ig-name">{person.display_name}</span>
+        )}
+        <span className="discover-ig-handle">
+          {person.username ? `@${person.username}` : "Mosaic member"}
+        </span>
+        {person.bio && <p className="discover-ig-bio">{person.bio}</p>}
+      </div>
+
+      <button
+        type="button"
+        onClick={onFollow}
+        disabled={isLoading}
+        className={`discover-ig-follow-btn ${isFollowing ? "is-following" : ""}`}
+      >
+        {isFollowing ? (
+          <>
+            <UserCheck size={13} aria-hidden="true" />
+            <span>{followStatus === "pending" ? "Requested" : "Following"}</span>
+          </>
+        ) : (
+          <>
+            <UserPlus size={13} aria-hidden="true" />
+            <span>Follow</span>
+          </>
+        )}
+      </button>
     </article>
   );
 }
 
-function ContentDiscoveryCard({ post }: { post: DiscoveredContent }) {
-  const isReel = post.type === "reel";
+function ContentPostTile({ post }: { post: DiscoveredContent }) {
+  const targetHref = post.author.username
+    ? `/${encodeURIComponent(post.author.username)}`
+    : "/feed";
+  const kindLabel =
+    post.type === "reel" ? "Reel" : post.type === "discussion" ? "Discussion" : "Post";
 
   return (
-    <article
-      className="mosaic-card mosaic-card--interactive"
-      style={{
-        padding: "16px 18px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "10px",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+    <article className="discover-post-tile">
+      <div className="discover-post-top">
+        <div className="discover-content-author">
           <Avatar name={post.author.display_name} size="sm" />
-          <div>
-            <div style={{ fontSize: "0.875rem", fontWeight: 700 }}>{post.author.display_name}</div>
-            {post.author.username && (
-              <span style={{ fontSize: "0.75rem", color: "var(--mosaic-color-text-secondary)" }}>
-                @{post.author.username}
-              </span>
-            )}
-          </div>
+          <span className="discover-content-author-name">{post.author.display_name}</span>
         </div>
-
-        <span
-          style={{
-            fontSize: "0.6875rem",
-            fontWeight: 700,
-            padding: "2px 6px",
-            borderRadius: "4px",
-            background: isReel ? "var(--mosaic-color-accent-peach)" : "var(--mosaic-color-surface-sunken)",
-            color: isReel ? "var(--mosaic-color-accent-coral)" : "var(--mosaic-color-text-secondary)",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-          }}
-        >
-          {isReel && <Play size={10} aria-hidden="true" />}
-          {isReel ? "Reel" : post.type === "discussion" ? "Discussion" : "Post"}
-        </span>
+        <span className="disc2-clean-cat">{kindLabel}</span>
       </div>
 
       {post.title && (
-        <h4 style={{ fontSize: "1rem", fontWeight: 700, margin: 0, lineHeight: 1.3 }}>
-          {post.title}
-        </h4>
+        <h3 className="disc2-clean-title">
+          <Link href={targetHref} className="discover-stretched-link">
+            {post.title}
+          </Link>
+        </h3>
       )}
 
       {post.body && (
-        <p
-          style={{
-            fontSize: "0.875rem",
-            color: "var(--mosaic-color-text-secondary)",
-            margin: 0,
-            lineHeight: 1.4,
-            display: "-webkit-box",
-            WebkitLineClamp: 3,
-            WebkitBoxOrient: "vertical",
-            overflow: "hidden",
-          }}
-        >
-          {post.body}
+        <p className="disc2-clean-desc">
+          {!post.title ? (
+            <Link href={targetHref} className="discover-stretched-link" style={{ color: "inherit" }}>
+              {post.body}
+            </Link>
+          ) : (
+            post.body
+          )}
         </p>
       )}
 
-      <div
-        style={{
-          marginTop: "auto",
-          paddingTop: "8px",
-          borderTop: "1px solid var(--mosaic-color-border-subtle)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          fontSize: "0.8125rem",
-          color: "var(--mosaic-color-text-secondary)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-            <Heart size={14} style={{ color: "var(--mosaic-color-accent-coral)" }} aria-hidden="true" /> {post.likes_count}
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-            <MessageCircle size={14} aria-hidden="true" /> {post.comments_count}
-          </span>
-          {post.upvotes_count > 0 && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-              <ArrowBigUp size={14} style={{ color: "var(--mosaic-color-accent-sun)" }} aria-hidden="true" /> {post.upvotes_count}
-            </span>
-          )}
-        </div>
-
-        <Link
-          href={post.author.username ? `/${post.author.username}` : "/feed"}
-          style={{
-            color: "var(--mosaic-color-brand-primary)",
-            fontSize: "0.8125rem",
-            fontWeight: 600,
-            textDecoration: "none",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "2px",
-          }}
-        >
-          View &rarr;
-        </Link>
+      <div className="discover-content-stats">
+        <span>
+          <Heart size={12} aria-hidden="true" /> {post.likes_count}
+        </span>
+        <span>
+          <ArrowUpRight size={13} aria-hidden="true" /> View
+        </span>
       </div>
     </article>
   );

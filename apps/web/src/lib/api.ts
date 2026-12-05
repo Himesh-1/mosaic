@@ -35,6 +35,18 @@ import {
   ConversationResponse,
   CreateConversationRequest,
   SendConversationMessageRequest,
+  OpenSnapResponse,
+  SocialAuthorSummary,
+  CreateStoryRequest,
+  StoryItemResponse,
+  StoryGroupResponse,
+  HighlightItemResponse,
+  HighlightResponse,
+  CreateHighlightRequest,
+  CreateMomentsRecapRequest,
+  MomentsRecapResponse,
+  UpsertStatusNoteRequest,
+  StatusNoteResponse,
   BlockResponse,
   MuteResponse,
   FollowRequestActionResponse,
@@ -1998,6 +2010,104 @@ export const api = {
       method: "DELETE",
     }),
 
+  openConversationSnap: (conversationId: string, messageId: string) =>
+    request<OpenSnapResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/open-snap`,
+      { method: "POST" }
+    ),
+
+  // Stories, Moments Archive, Highlights & Status Notes
+  createStory: (payload: CreateStoryRequest) =>
+    request<StoryItemResponse>("/social/stories", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listStories: (params?: { spaceId?: string; scope?: "feed" | "contacts" | "self" }) => {
+    const q = new URLSearchParams();
+    if (params?.spaceId) q.set("space_id", params.spaceId);
+    if (params?.scope) q.set("scope", params.scope);
+    const qs = q.toString();
+    return request<StoryGroupResponse[]>(`/social/stories${qs ? `?${qs}` : ""}`);
+  },
+
+  markStoryViewed: (storyId: string) =>
+    request<{ story_id: string; views_count: number }>(
+      `/social/stories/${encodeURIComponent(storyId)}/view`,
+      { method: "POST" }
+    ),
+
+  toggleStoryLike: (storyId: string) =>
+    request<{ story_id: string; liked: boolean; likes_count: number }>(
+      `/social/stories/${encodeURIComponent(storyId)}/like`,
+      { method: "POST" }
+    ),
+
+  deleteStory: (storyId: string) =>
+    request<{ deleted: boolean; story_id: string }>(
+      `/social/stories/${encodeURIComponent(storyId)}`,
+      { method: "DELETE" }
+    ),
+
+  getMomentsArchive: (params?: { spaceId?: string; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.spaceId) q.set("space_id", params.spaceId);
+    if (params?.limit) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return request<StoryItemResponse[]>(`/social/moments/archive${qs ? `?${qs}` : ""}`);
+  },
+
+  createMomentsRecap: (payload: CreateMomentsRecapRequest) =>
+    request<MomentsRecapResponse>("/social/moments/recap", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listHighlights: (params?: { userId?: string; spaceId?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.userId) q.set("user_id", params.userId);
+    if (params?.spaceId) q.set("space_id", params.spaceId);
+    const qs = q.toString();
+    return request<HighlightResponse[]>(`/social/highlights${qs ? `?${qs}` : ""}`);
+  },
+
+  createHighlight: (payload: CreateHighlightRequest) =>
+    request<HighlightResponse>("/social/highlights", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  addHighlightItem: (
+    highlightId: string,
+    payload: { story_id?: string; media_url?: string; mime_type?: string; caption?: string }
+  ) =>
+    request<HighlightResponse>(
+      `/social/highlights/${encodeURIComponent(highlightId)}/items`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteHighlight: (highlightId: string) =>
+    request<{ deleted: boolean; highlight_id: string }>(
+      `/social/highlights/${encodeURIComponent(highlightId)}`,
+      { method: "DELETE" }
+    ),
+
+  listStatusNotes: () => request<StatusNoteResponse[]>("/social/notes"),
+
+  upsertMyStatusNote: (payload: UpsertStatusNoteRequest) =>
+    request<StatusNoteResponse>("/social/notes/me", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  clearMyStatusNote: () =>
+    request<{ cleared: boolean }>("/social/notes/me", {
+      method: "DELETE",
+    }),
+
   blockUser: (userId: string) =>
     request<BlockResponse>(`/users/${encodeURIComponent(userId)}/block`, {
       method: "POST",
@@ -2179,6 +2289,18 @@ export type {
   ConversationResponse,
   CreateConversationRequest,
   SendConversationMessageRequest,
+  OpenSnapResponse,
+  SocialAuthorSummary,
+  CreateStoryRequest,
+  StoryItemResponse,
+  StoryGroupResponse,
+  HighlightItemResponse,
+  HighlightResponse,
+  CreateHighlightRequest,
+  CreateMomentsRecapRequest,
+  MomentsRecapResponse,
+  UpsertStatusNoteRequest,
+  StatusNoteResponse,
   BlockResponse,
   MuteResponse,
   FollowRequestActionResponse,

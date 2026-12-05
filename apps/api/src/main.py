@@ -215,6 +215,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversation_messages_shared_event_id ON conversation_messages (shared_event_id)"))
                 await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversation_messages_conv_created ON conversation_messages (conversation_id, created_at)"))
 
+                res_cm = await conn.execute(text("PRAGMA table_info(conversation_messages)"))
+                cols_cm = {row[1] for row in res_cm.fetchall()}
+                if "snap_mode" not in cols_cm:
+                    await conn.execute(text("ALTER TABLE conversation_messages ADD COLUMN snap_mode VARCHAR(20) DEFAULT 'none' NOT NULL"))
+                if "snap_view_count" not in cols_cm:
+                    await conn.execute(text("ALTER TABLE conversation_messages ADD COLUMN snap_view_count INTEGER DEFAULT 0 NOT NULL"))
+                if "snap_viewed_at" not in cols_cm:
+                    await conn.execute(text("ALTER TABLE conversation_messages ADD COLUMN snap_viewed_at TIMESTAMP"))
+
                 # user_blocks & user_mutes
                 await conn.execute(text("""
                     CREATE TABLE IF NOT EXISTS user_blocks (
@@ -337,6 +346,7 @@ from apps.api.src.routers.conversations import router as conversations_router
 from apps.api.src.routers.discover import router as discover_router
 from apps.api.src.routers.reports import router as reports_router
 from apps.api.src.routers.wedding import router as wedding_router
+from apps.api.src.routers.social import router as social_router
 from apps.api.src.schemas.auth import MeResponse
 
 
@@ -461,6 +471,7 @@ app.include_router(conversations_router, prefix=api_v1_prefix)
 app.include_router(discover_router, prefix=api_v1_prefix)
 app.include_router(reports_router, prefix=api_v1_prefix)
 app.include_router(wedding_router, prefix=api_v1_prefix)
+app.include_router(social_router, prefix=api_v1_prefix)
 app.add_api_route(f"{api_v1_prefix}/me", get_me, methods=["GET"], response_model=MeResponse, tags=["Auth"])
 
 

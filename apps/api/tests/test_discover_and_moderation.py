@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 from apps.api.src.database import AsyncSessionLocal
 from apps.api.src.models.asset import Asset
+from apps.api.src.models.public_event import PublicEvent
 from apps.api.src.models.space import Space
 from apps.api.src.services.activity import connection_manager
 from apps.worker.tasks.video import (
@@ -575,4 +576,144 @@ async def test_discover_edge_cases_and_security(client: AsyncClient):
     thumb = await generate_video_thumbnail(asset_id)
     assert thumb["status"] == "skipped"
     assert thumb["reason"] == "not_video"
+
+
+@pytest.mark.asyncio
+async def test_discover_browse_ranking_and_follow_state(client: AsyncClient):
+    # 1. Create a bare user without username/bio vs a rich creator profile
+    creator_id = await register_user(client, "Rich Creator", f"rich_creator_{uuid.uuid4().hex[:6]}")
+    await client.patch(
+        "/api/v1/users/profile",
+        json={"bio": "Community builder and acoustic host", "skills": ["community", "music"]},
+    )
+
+    bare_email = f"bare-{uuid.uuid4().hex[:6]}@example.com"
+    bare_reg = await client.post(
+        "/api/v1/auth/register",
+        json={"email": bare_email, "password": "password123!", "display_name": "Bare Newer Account"},
+    )
+    assert bare_reg.status_code == 201
+    bare_id = bare_reg.json()["user"]["id"]
+
+    # Viewer logs in and follows Rich Creator
+    viewer_id = await register_user(client, "Viewer User", f"viewer_{uuid.uuid4().hex[:6]}")
+    assert viewer_id != creator_id
+    follow_res = await client.post(
+        f"/api/v1/users/{creator_id}/follow",
+        headers={"X-Client-Mutation-Id": f"follow-{uuid.uuid4().hex}"},
+    )
+    assert follow_res.status_code == 200
+
+    # 2. Seed one past event and one upcoming event
+    now = datetime.now(timezone.utc)
+    past_ev_id = str(uuid.uuid4())
+    future_ev_id = str(uuid.uuid4())
+    async with AsyncSessionLocal() as db:
+        db.add(
+            PublicEvent(
+                id=past_ev_id,
+                slug=f"past-event-{uuid.uuid4().hex[:6]}",
+                title="Past Acoustic Night",
+                short_description="Ended event",
+                category="music",
+                tags=["music"],
+                starts_at=now - timedelta(days=5),
+                ends_at=now - timedelta(days=4),
+                time_zone="UTC",
+                city="Bengaluru",
+                organizer_id=creator_id,
+                visibility="public",
+                publication_status="published",
+                lifecycle_status="completed",
+                registration_policy="disabled",
+            )
+        )
+        db.add(
+            PublicEvent(
+                id=future_ev_id,
+                slug=f"upcoming-event-{uuid.uuid4().hex[:6]}",
+                title="Upcoming Tech Summit",
+                short_description="Future event",
+                category="tech",
+                tags=["tech"],
+                starts_at=now + timedelta(days=3),
+                ends_at=now + timedelta(days=4),
+                time_zone="UTC",
+                city="Bengaluru",
+                organizer_id=creator_id,
+                visibility="public",
+                publication_status="published",
+                lifecycle_status="scheduled",
+                registration_policy="open",
+            )
+        )
+        await db.commit()
+
+    # 3. Verify browse response puts upcoming event before past event, complete profile before bare, and is_following=True
+    browse_res = await client.get("/api/v1/discover/search?type=all")
+    assert browse_res.status_code == 200
+    data = browse_res.json()
+
+    event_ids = [e["id"] for e in data["events"]]
+    assert future_ev_id in event_ids and past_ev_id in event_ids
+    assert event_ids.index(future_ev_id) < event_ids.index(past_ev_id)
+
+    people_by_id = {p["id"]: p for p in data["people"]}
+    people_ids = [p["id"] for p in data["people"]]
+    assert creator_id in people_ids and bare_id in people_ids
+    assert people_ids.index(creator_id) < people_ids.index(bare_id)
+    assert people_by_id[creator_id]["is_following"] is True
+    assert people_by_id[bare_id]["is_following"] is False
+
+    # 4. Event banner_url validation & roundtrip in Discover + PublicEvent
+    bad_ev = await client.post(
+        "/api/v1/events",
+        json={
+            "title": "Bad Banner Event",
+            "starts_at": (now + timedelta(days=5)).isoformat(),
+            "ends_at": (now + timedelta(days=6)).isoformat(),
+            "time_zone": "UTC",
+            "banner_url": "javascript:alert(1)",
+        },
+        headers={"X-Client-Mutation-Id": f"bad-ev-{uuid.uuid4().hex}"},
+    )
+    assert bad_ev.status_code == 422
+
+    banner_url = "https://images.example.com/mosaic-banner.jpg"
+    banner_ev = await client.post(
+        "/api/v1/events",
+        json={
+            "title": "Design Showcase Banner",
+            "short_description": "Includes cover artwork",
+            "category": "art",
+            "starts_at": (now + timedelta(days=6)).isoformat(),
+            "ends_at": (now + timedelta(days=7)).isoformat(),
+            "time_zone": "UTC",
+            "visibility": "public",
+            "banner_url": banner_url,
+        },
+        headers={"X-Client-Mutation-Id": f"banner-ev-{uuid.uuid4().hex}"},
+    )
+    assert banner_ev.status_code == 201
+    banner_ev_id = banner_ev.json()["id"]
+    assert banner_ev.json()["banner_url"] == banner_url
+
+    pub_banner = await client.post(
+        f"/api/v1/events/{banner_ev_id}/publish",
+        headers={"X-Client-Mutation-Id": f"pub-banner-{uuid.uuid4().hex}"},
+    )
+    assert pub_banner.status_code == 200
+
+    ev_search = await client.get("/api/v1/discover/search?q=Design%20Showcase%20Banner&type=events")
+    assert ev_search.status_code == 200
+    matched_events = [e for e in ev_search.json()["events"] if e["id"] == banner_ev_id]
+    assert len(matched_events) == 1
+    assert matched_events[0]["banner_url"] == banner_url
+
+    # 5. Category=hackathon browse with type=all and limit=24 returns 200 OK
+    hack_res = await client.get("/api/v1/discover/search?category=hackathon&type=all&limit=24")
+    assert hack_res.status_code == 200
+    assert "events" in hack_res.json()
+
+
 

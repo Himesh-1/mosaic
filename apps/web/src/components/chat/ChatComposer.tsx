@@ -175,7 +175,13 @@ export function ChatComposer({
               key={`${att}-${idx}`}
               className="wa-attachment-chip"
             >
-              <span className="wa-attachment-name">{att}</span>
+              <span className="wa-attachment-name">
+                {att.startsWith("data:image")
+                  ? "Photo ready"
+                  : att.startsWith("data:audio")
+                  ? "Voice clip"
+                  : att}
+              </span>
               {onRemoveAttachment && (
                 <button
                   type="button"

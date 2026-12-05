@@ -1,29 +1,49 @@
 "use client";
 
-import React, { Suspense, useEffect, useState, useRef } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
-  MessageSquare,
-  Search,
-  Plus,
-  Send,
+  Archive,
   ArrowLeft,
-  Users,
-  Paperclip,
-  Image as ImageIcon,
+  ArrowUpRight,
+  Bell,
+  BellOff,
+  Calendar,
+  Camera,
   Check,
   CheckCheck,
+  CircleDashed,
+  Eye,
+  EyeOff,
   ExternalLink,
-  Calendar,
-  X,
+  FileText,
+  Flame,
+  Image as ImageIcon,
+  Info,
+  Layers,
+  Link2,
+  MessageSquare,
+  Mic,
+  MoreVertical,
+  PanelRightClose,
+  Pin,
+  Plus,
+  Search,
   Sparkles,
   Star,
+  Upload,
+  Users,
+  X,
 } from "lucide-react";
 import {
-  ConversationResponse,
   ConversationMessageResponse,
-  ParticipantUser,
+  ConversationResponse,
+  DiscoveredPerson,
+  OpenSnapResponse,
+  SpaceSummary,
+  StatusNoteResponse,
+  StoryGroupResponse,
 } from "@mosaic/contracts";
 import { api } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
@@ -31,6 +51,8 @@ import { useToast } from "../../context/ToastContext";
 import { Header } from "../../components/Header";
 import { Avatar } from "../../components/Avatar";
 import { Button } from "../../components/Button";
+import { CameraCaptureModal, CaptureOptions } from "../../components/instagram/CameraCaptureModal";
+import { StoryViewerModal, StoryItem } from "../../components/instagram/StoryViewerModal";
 import { ChatBubble, DateSeparatorPill } from "../../components/chat/ChatBubble";
 import { ChatComposer } from "../../components/chat/ChatComposer";
 import { ChatSearchBar } from "../../components/chat/ChatSearchBar";
@@ -46,6 +68,78 @@ import {
   isSameDay,
   shouldGroupWithPrevious,
 } from "../../components/chat/types";
+import type { VoiceRecordingResult } from "../../hooks/useVoiceRecorder";
+
+type NavSection = "chats" | "status" | "spaces" | "starred";
+type InboxFilter = "all" | "unread" | "direct" | "groups" | "archived";
+type InfoDrawerTab = "media" | "links" | "members";
+
+interface ConvPrefs {
+  pinnedIds: string[];
+  mutedIds: string[];
+  archivedIds: string[];
+}
+
+interface StarredIndexEntry {
+  id: string;
+  conversationId: string;
+  convTitle: string;
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
+const DEFAULT_PREFS: ConvPrefs = {
+  pinnedIds: [],
+  mutedIds: [],
+  archivedIds: [],
+};
+
+function isAudioUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.startsWith("data:audio") ||
+    lower.endsWith(".webm") ||
+    lower.endsWith(".ogg") ||
+    lower.endsWith(".mp3") ||
+    lower.endsWith(".wav") ||
+    lower.endsWith(".m4a")
+  );
+}
+
+function extractUrls(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/https?:\/\/[^\s)]+/gi);
+  return matches ? Array.from(new Set(matches)) : [];
+}
+
+function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read file."));
+    reader.onload = () => {
+      const rawUrl = reader.result as string;
+      const img = new window.Image();
+      img.onload = () => {
+        const maxSide = 1200;
+        const ratio = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * ratio));
+        canvas.height = Math.max(1, Math.round(img.height * ratio));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/jpeg", 0.84));
+        } else {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function MessagesPageContent() {
   const router = useRouter();
@@ -56,7 +150,18 @@ function MessagesPageContent() {
   const queryConvId = searchParams.get("conversation");
   const queryUser = searchParams.get("user");
 
-  // State
+  // WhatsApp Navigation & Inbox Filter State
+  const [navSection, setNavSection] = useState<NavSection>("chats");
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>("all");
+  const [openMenuConvId, setOpenMenuConvId] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<ConvPrefs>(DEFAULT_PREFS);
+  const [starredIndex, setStarredIndex] = useState<StarredIndexEntry[]>([]);
+
+  // Right-side Chat Info Drawer
+  const [isInfoDrawerOpen, setIsInfoDrawerOpen] = useState(false);
+  const [infoDrawerTab, setInfoDrawerTab] = useState<InfoDrawerTab>("media");
+
+  // Core Conversations & Messages State
   const [conversations, setConversations] = useState<ConversationResponse[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(queryConvId);
   const [messages, setMessages] = useState<ConversationMessageResponse[]>([]);
@@ -68,6 +173,7 @@ function MessagesPageContent() {
   const [attachments, setAttachments] = useState<string[]>([]);
   const [showAttachInput, setShowAttachInput] = useState(false);
   const [attachUrl, setAttachUrl] = useState("");
+  const [isDragOver, setIsDragOver] = useState(false);
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatQuotedMessage | null>(null);
@@ -76,28 +182,123 @@ function MessagesPageContent() {
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unreadWhileScrolled, setUnreadWhileScrolled] = useState(0);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [firstUnreadMsgId, setFirstUnreadMsgId] = useState<string | null>(null);
   const [localReactions, setLocalReactions] = useState<Record<string, Record<string, string[]>>>({});
+
+  // Live Typing Indicator map: convId -> { userId -> displayName }
+  const [typingByConv, setTypingByConv] = useState<Record<string, Record<string, string>>>({});
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingExpireTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const isCurrentlyTypingRef = useRef<string | null>(null);
+
+  // Space Chats tab & Suggested contacts when inbox empty
+  const [mySpaces, setMySpaces] = useState<SpaceSummary[]>([]);
+  const [loadingSpaces, setLoadingSpaces] = useState(false);
+  const [starterPeople, setStarterPeople] = useState<DiscoveredPerson[]>([]);
+  const [startingUserId, setStartingUserId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeConvIdRef = useRef<string | null>(activeConvId);
+  const attachFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     activeConvIdRef.current = activeConvId;
   }, [activeConvId]);
 
-  // Auto-scroll to bottom of messages
-  const scrollToBottom = () => {
+  // Load persisted conversation preferences (pin, mute, archive) and starred index
+  useEffect(() => {
+    if (!currentUser?.id || typeof window === "undefined") return;
+    try {
+      const rawPrefs = window.localStorage.getItem(`mosaic_msg_prefs_${currentUser.id}`);
+      if (rawPrefs) {
+        const parsed = JSON.parse(rawPrefs);
+        setPrefs({
+          pinnedIds: Array.isArray(parsed.pinnedIds) ? parsed.pinnedIds : [],
+          mutedIds: Array.isArray(parsed.mutedIds) ? parsed.mutedIds : [],
+          archivedIds: Array.isArray(parsed.archivedIds) ? parsed.archivedIds : [],
+        });
+      }
+      const rawStarred = window.localStorage.getItem(`mosaic_msg_starred_index_${currentUser.id}`);
+      if (rawStarred) {
+        const parsed = JSON.parse(rawStarred);
+        if (Array.isArray(parsed)) setStarredIndex(parsed);
+      }
+    } catch {
+      // ignore malformed storage
+    }
+  }, [currentUser?.id]);
+
+  const persistPrefs = useCallback(
+    (next: ConvPrefs) => {
+      setPrefs(next);
+      if (!currentUser?.id || typeof window === "undefined") return;
+      try {
+        window.localStorage.setItem(`mosaic_msg_prefs_${currentUser.id}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    },
+    [currentUser?.id]
+  );
+
+  const togglePref = useCallback(
+    (key: keyof ConvPrefs, convId: string, labelAdded: string, labelRemoved: string) => {
+      const exists = prefs[key].includes(convId);
+      const nextList = exists
+        ? prefs[key].filter((id) => id !== convId)
+        : key === "pinnedIds" && prefs.pinnedIds.length >= 3
+        ? null
+        : [...prefs[key], convId];
+      if (!nextList) {
+        showToast("You can pin up to 3 chats.", "info");
+        return;
+      }
+      persistPrefs({ ...prefs, [key]: nextList });
+      showToast(exists ? labelRemoved : labelAdded, "info");
+      setOpenMenuConvId(null);
+    },
+    [prefs, persistPrefs, showToast]
+  );
+
+  // Notes, Status Stories & DM Snaps
+  const [statusNotes, setStatusNotes] = useState<StatusNoteResponse[]>([]);
+  const [statusStories, setStatusStories] = useState<StoryGroupResponse[]>([]);
+  const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
+  const [noteTextInput, setNoteTextInput] = useState("");
+  const [noteEmojiInput, setNoteEmojiInput] = useState("☕");
+  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [isStatusCameraOpen, setIsStatusCameraOpen] = useState(false);
+  const [isDmSnapOpen, setIsDmSnapOpen] = useState(false);
+  const [activeStatusStories, setActiveStatusStories] = useState<StoryItem[] | null>(null);
+  const [snapLightbox, setSnapLightbox] = useState<OpenSnapResponse | null>(null);
+  const [openingSnapId, setOpeningSnapId] = useState<string | null>(null);
+
+  // Close row dropdown menu on outside click
+  useEffect(() => {
+    if (!openMenuConvId) return;
+    const close = () => setOpenMenuConvId(null);
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [openMenuConvId]);
+
+  const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    setUnreadWhileScrolled(0);
+  }, []);
+
+  const handleStreamScroll = () => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const scrolledUp = distanceFromBottom > 120;
+    setIsScrolledUp(scrolledUp);
+    if (!scrolledUp) setUnreadWhileScrolled(0);
   };
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
-
-  // 1. Fetch Conversations on mount & when user logs in
-  const fetchConversations = async () => {
+  // 1. Fetch Conversations
+  const fetchConversations = useCallback(async () => {
     if (!currentUser) {
       setLoadingConvs(false);
       return;
@@ -111,62 +312,130 @@ function MessagesPageContent() {
     } finally {
       setLoadingConvs(false);
     }
-  };
+  }, [currentUser]);
 
   useEffect(() => {
-    fetchConversations();
+    void fetchConversations();
+  }, [fetchConversations]);
+
+  // Fetch active Spaces for Space Chats tab
+  useEffect(() => {
+    if (!currentUser) return;
+    setLoadingSpaces(true);
+    api
+      .getMySpaces()
+      .then((list) => setMySpaces(list.filter((s) => s.status === "active")))
+      .catch(() => {})
+      .finally(() => setLoadingSpaces(false));
   }, [currentUser]);
+
+  // Fetch 24h Status Notes & Contact Stories
+  const fetchNotesAndStatuses = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const [notesRes, storiesRes] = await Promise.all([
+        api.listStatusNotes().catch(() => []),
+        api.listStories({ scope: "contacts" }).catch(() => []),
+      ]);
+      setStatusNotes(notesRes);
+      setStatusStories(storiesRes);
+    } catch {
+      // ignore
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    void fetchNotesAndStatuses();
+  }, [fetchNotesAndStatuses]);
+
+  // Load curated starter contacts when inbox is empty
+  useEffect(() => {
+    if (!currentUser || loadingConvs || conversations.length > 0) return;
+    api
+      .searchDiscover({ type: "people", limit: 8 })
+      .then((res) => {
+        const others = (res.people || []).filter((p) => p.id !== currentUser.id);
+        const curated = others.filter((p) => Boolean(p.username));
+        setStarterPeople((curated.length > 0 ? curated : others).slice(0, 6));
+      })
+      .catch(() => {});
+  }, [currentUser, loadingConvs, conversations.length]);
 
   // 2. Handle ?user= query param (open or start 1:1 DM from profile)
   useEffect(() => {
     if (!queryUser || !currentUser) return;
-    async function initUserDm() {
-      try {
-        const conv = await api.createConversation({
-          type: "direct",
-          participant_ids: [queryUser!],
-        });
+    let active = true;
+    api
+      .createConversation({ type: "direct", participant_ids: [queryUser] })
+      .then((conv) => {
+        if (!active) return;
         setActiveConvId(conv.id);
-        fetchConversations();
-      } catch (err: any) {
+        void fetchConversations();
+      })
+      .catch((err) => {
         console.error("Failed to start DM from user query:", err);
-      }
-    }
-    initUserDm();
-  }, [queryUser, currentUser]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [queryUser, currentUser, fetchConversations]);
 
   // 3. Sync active conversation with query param
   useEffect(() => {
-    if (queryConvId && queryConvId !== activeConvId) {
+    if (queryConvId && queryConvId !== activeConvIdRef.current) {
       setActiveConvId(queryConvId);
     }
   }, [queryConvId]);
 
-  // 4. Fetch Messages when activeConvId changes
+  // 4. Fetch Messages when activeConvId changes & track first unread message for banner
   useEffect(() => {
     if (!activeConvId || !currentUser) {
       setMessages([]);
+      setFirstUnreadMsgId(null);
       return;
     }
     let isMounted = true;
     setLoadingMessages(true);
     setErrorMsg(null);
+    setFirstUnreadMsgId(null);
+    setUnreadWhileScrolled(0);
+
+    const convSnapshot = conversations.find((c) => c.id === activeConvId);
+    const myParticipant = convSnapshot?.participants.find((p) => p.id === currentUser.id);
+    const prevReadId = myParticipant?.last_read_message_id ?? null;
 
     api
-      .getConversationMessages(activeConvId, { limit: 50 })
+      .getConversationMessages(activeConvId, { limit: 60 })
       .then((data) => {
-        if (isMounted) {
-          setMessages(data);
-          // Mark as read
-          api.markConversationRead(activeConvId).catch(() => {});
-          // Decrement unread count locally in list
-          setConversations((prev) =>
-            prev.map((c) => (c.id === activeConvId ? { ...c, unread_count: 0 } : c))
-          );
+        if (!isMounted) return;
+        setMessages(data);
+
+        // Identify first unread message from another user
+        if (convSnapshot && convSnapshot.unread_count > 0) {
+          if (prevReadId) {
+            const readIdx = data.findIndex((m) => m.id === prevReadId);
+            if (readIdx >= 0) {
+              const firstUnread = data
+                .slice(readIdx + 1)
+                .find((m) => m.sender_id !== currentUser.id);
+              if (firstUnread) setFirstUnreadMsgId(firstUnread.id);
+            }
+          } else {
+            const firstFromOther = data.find((m) => m.sender_id !== currentUser.id);
+            if (firstFromOther) setFirstUnreadMsgId(firstFromOther.id);
+          }
         }
+
+        const latestId = data.length > 0 ? data[data.length - 1].id : undefined;
+        api.markConversationRead(activeConvId, latestId ? { last_read_message_id: latestId } : {}).catch(() => {});
+        setConversations((prev) =>
+          prev.map((c) => (c.id === activeConvId ? { ...c, unread_count: 0 } : c))
+        );
       })
-      .catch((err: any) => {
-        if (isMounted) setErrorMsg(err.message || "Failed to load messages.");
+      .catch((err: unknown) => {
+        if (isMounted) {
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load messages.");
+        }
       })
       .finally(() => {
         if (isMounted) setLoadingMessages(false);
@@ -175,9 +444,18 @@ function MessagesPageContent() {
     return () => {
       isMounted = false;
     };
+    // Intentionally omit `conversations` so incoming read updates don't re-fetch messages
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConvId, currentUser]);
 
-  // 5. Connect WebSocket for live updates
+  // Auto scroll on new messages only if user isn't scrolled up
+  useEffect(() => {
+    if (!isScrolledUp) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages.length, isScrolledUp]);
+
+  // 5. WebSocket realtime listener (messages, delete, read receipts, typing)
   useEffect(() => {
     if (!currentUser || typeof window === "undefined") return;
 
@@ -216,24 +494,38 @@ function MessagesPageContent() {
           const payload = JSON.parse(event.data);
           if (payload.type === "conversation.message") {
             const incomingMsg = payload.message as ConversationMessageResponse;
-            const convId = payload.conversation_id;
+            const convId = payload.conversation_id as string;
             const isCurrentActive = convId === activeConvIdRef.current;
 
-            // If active conversation, append message
+            // Clear sender's typing indicator when message lands
+            setTypingByConv((prev) => {
+              const convMap = prev[convId];
+              if (!convMap || !convMap[incomingMsg.sender_id]) return prev;
+              const nextConvMap = { ...convMap };
+              delete nextConvMap[incomingMsg.sender_id];
+              return { ...prev, [convId]: nextConvMap };
+            });
+
             if (isCurrentActive) {
               setMessages((prev) => {
                 if (prev.some((m) => m.id === incomingMsg.id)) return prev;
                 return [...prev, incomingMsg];
               });
-              api.markConversationRead(convId).catch(() => {});
+              if (messagesScrollRef.current) {
+                const el = messagesScrollRef.current;
+                if (el.scrollHeight - el.scrollTop - el.clientHeight > 120) {
+                  setUnreadWhileScrolled((c) => c + 1);
+                }
+              }
+              api
+                .markConversationRead(convId, { last_read_message_id: incomingMsg.id })
+                .catch(() => {});
             }
 
-            // Update conversation list item
             setConversations((prev) => {
               const existing = prev.find((c) => c.id === convId);
               if (!existing) {
-                // Fetch list if conversation is not found locally
-                fetchConversations();
+                void fetchConversations();
                 return prev;
               }
               const updated = {
@@ -242,7 +534,6 @@ function MessagesPageContent() {
                 last_message_at: incomingMsg.created_at,
                 unread_count: isCurrentActive ? 0 : existing.unread_count + 1,
               };
-              // Move updated conversation to top
               return [updated, ...prev.filter((c) => c.id !== convId)];
             });
           } else if (payload.type === "conversation.message_deleted") {
@@ -251,44 +542,147 @@ function MessagesPageContent() {
               setMessages((prev) => prev.filter((m) => m.id !== message_id));
             }
           } else if (payload.type === "conversation.read") {
-            const { conversation_id, user_id } = payload;
-            if (user_id === currentUser?.id) {
-              setConversations((prev) =>
-                prev.map((c) =>
-                  c.id === conversation_id ? { ...c, unread_count: 0 } : c
+            const { conversation_id, user_id, last_read_message_id } = payload;
+            setConversations((prev) =>
+              prev.map((c) => {
+                if (c.id !== conversation_id) return c;
+                return {
+                  ...c,
+                  unread_count: user_id === currentUser.id ? 0 : c.unread_count,
+                  participants: c.participants.map((p) =>
+                    p.id === user_id && last_read_message_id
+                      ? { ...p, last_read_message_id }
+                      : p
+                  ),
+                };
+              })
+            );
+          } else if (payload.type === "conversation.typing") {
+            const { conversation_id, user_id, display_name, is_typing } = payload;
+            if (!conversation_id || !user_id || user_id === currentUser.id) return;
+            const timerKey = `${conversation_id}:${user_id}`;
+            if (typingExpireTimersRef.current[timerKey]) {
+              clearTimeout(typingExpireTimersRef.current[timerKey]);
+            }
+            if (is_typing) {
+              setTypingByConv((prev) => ({
+                ...prev,
+                [conversation_id]: {
+                  ...(prev[conversation_id] || {}),
+                  [user_id]: display_name || "Someone",
+                },
+              }));
+              typingExpireTimersRef.current[timerKey] = setTimeout(() => {
+                setTypingByConv((prev) => {
+                  const convMap = prev[conversation_id];
+                  if (!convMap || !convMap[user_id]) return prev;
+                  const nextConvMap = { ...convMap };
+                  delete nextConvMap[user_id];
+                  return { ...prev, [conversation_id]: nextConvMap };
+                });
+              }, 3500);
+            } else {
+              setTypingByConv((prev) => {
+                const convMap = prev[conversation_id];
+                if (!convMap || !convMap[user_id]) return prev;
+                const nextConvMap = { ...convMap };
+                delete nextConvMap[user_id];
+                return { ...prev, [conversation_id]: nextConvMap };
+              });
+            }
+          } else if (payload.type === "conversation.snap_opened") {
+            const {
+              conversation_id,
+              message_id,
+              snap_view_count,
+              snap_viewed_at,
+              snap_expired,
+            } = payload;
+            if (conversation_id === activeConvIdRef.current) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === message_id
+                    ? {
+                        ...m,
+                        snap_view_count,
+                        snap_viewed_at,
+                        snap_expired,
+                        media_asset_ids: snap_expired ? [] : m.media_asset_ids,
+                      }
+                    : m
                 )
               );
             }
           }
         } catch {
-          // ignore non-json messages
+          // ignore non-json frames
         }
       };
     } catch {
-      // ws connection error, fallback to polling
+      // fallback polling handles updates
     }
 
-    // Polling fallback every 8 seconds
     const interval = setInterval(() => {
       const curActive = activeConvIdRef.current;
       if (curActive) {
-        api.getConversationMessages(curActive, { limit: 50 }).then((data) => {
-          setMessages(data);
-        }).catch(() => {});
+        api
+          .getConversationMessages(curActive, { limit: 60 })
+          .then((data) => setMessages(data))
+          .catch(() => {});
       }
-      fetchConversations();
+      void fetchConversations();
     }, 8000);
 
+    const expireTimers = typingExpireTimersRef.current;
     return () => {
       clearInterval(interval);
+      Object.values(expireTimers).forEach((t) => clearTimeout(t));
       if (ws) ws.close();
     };
-  }, [currentUser]);
+  }, [currentUser, fetchConversations]);
 
-  // 6. Handle Send Message
+  // Emit conversation typing status
+  const emitTyping = useCallback((convId: string, typing: boolean) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: typing ? "conversation.typing.start" : "conversation.typing.stop",
+        conversation_id: convId,
+      })
+    );
+  }, []);
+
+  const handleComposerChange = (nextVal: string) => {
+    setMessageText(nextVal);
+    if (!activeConvId) return;
+    if (nextVal.trim().length > 0) {
+      if (isCurrentlyTypingRef.current !== activeConvId) {
+        isCurrentlyTypingRef.current = activeConvId;
+        emitTyping(activeConvId, true);
+      }
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = setTimeout(() => {
+        if (isCurrentlyTypingRef.current === activeConvId) {
+          isCurrentlyTypingRef.current = null;
+          emitTyping(activeConvId, false);
+        }
+      }, 2200);
+    } else if (isCurrentlyTypingRef.current === activeConvId) {
+      isCurrentlyTypingRef.current = null;
+      emitTyping(activeConvId, false);
+    }
+  };
+
+  // Send text / attachments / voice note
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeConvId || (!messageText.trim() && attachments.length === 0)) return;
+
+    if (isCurrentlyTypingRef.current === activeConvId) {
+      isCurrentlyTypingRef.current = null;
+      emitTyping(activeConvId, false);
+    }
 
     const rawText = messageText.trim();
     const textToSend = replyingTo
@@ -313,7 +707,6 @@ function MessagesPageContent() {
         return [...prev, sentMsg];
       });
 
-      // Update conversations list
       setConversations((prev) => {
         const existing = prev.find((c) => c.id === activeConvId);
         if (!existing) return prev;
@@ -325,13 +718,68 @@ function MessagesPageContent() {
         };
         return [updated, ...prev.filter((c) => c.id !== activeConvId)];
       });
-    } catch (err: any) {
-      toast.error(err.message || "Failed to send message.");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to send message.");
       setMessageText(rawText);
       setAttachments(currentAttachments);
       setReplyingTo(prevReply);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleVoiceNoteRecorded = async (result: VoiceRecordingResult) => {
+    if (!activeConvId) return;
+    setSending(true);
+    try {
+      const m = Math.floor(result.durationSeconds / 60);
+      const s = result.durationSeconds % 60;
+      const durLabel = `${m}:${s.toString().padStart(2, "0")}`;
+      const sentMsg = await api.sendConversationMessage(activeConvId, {
+        body: `Voice message (${durLabel})`,
+        media_asset_ids: [result.dataUrl],
+      });
+      setMessages((prev) => (prev.some((x) => x.id === sentMsg.id) ? prev : [...prev, sentMsg]));
+      showToast("Voice note sent", "success");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not send voice note.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleAttachFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
+    if (files.length === 0) {
+      showToast("Drop image files (PNG, JPEG, WebP) to attach.", "info");
+      return;
+    }
+    try {
+      const encoded = await Promise.all(files.slice(0, 4).map(compressImageToDataUrl));
+      setAttachments((prev) => [...prev, ...encoded]);
+      setShowAttachInput(false);
+    } catch {
+      toast.error("Failed to prepare image attachment.");
+    }
+  };
+
+  const handleQuickStartChat = async (person: DiscoveredPerson) => {
+    if (!currentUser) return;
+    setStartingUserId(person.id);
+    try {
+      const conv = await api.createConversation({
+        type: "direct",
+        participant_ids: [person.id],
+      });
+      setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
+      setActiveConvId(conv.id);
+      setNavSection("chats");
+      router.replace(`/messages?conversation=${conv.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not open chat with this user.");
+    } finally {
+      setStartingUserId(null);
     }
   };
 
@@ -350,10 +798,65 @@ function MessagesPageContent() {
     },
   });
 
-  // Find active conversation object
   const activeConv = conversations.find((c) => c.id === activeConvId);
 
-  const dmMemberNamesById = React.useMemo(() => {
+  const getConvDetails = useCallback(
+    (conv: ConversationResponse) => {
+      if (conv.type === "group") {
+        return {
+          title: conv.title || "Group Conversation",
+          handle: `${conv.participants.length} participants`,
+          avatar: null,
+          isGroup: true,
+          participant: undefined,
+        };
+      }
+      const otherParticipant =
+        conv.participants.find((p) => p.id !== currentUser?.id) || conv.participants[0];
+      return {
+        title: otherParticipant?.display_name || "Direct Message",
+        handle: otherParticipant?.username ? `@${otherParticipant.username}` : "",
+        avatar: otherParticipant?.avatar_asset_id,
+        isGroup: false,
+        participant: otherParticipant,
+      };
+    },
+    [currentUser?.id]
+  );
+
+  // Sync Starred global index whenever user toggles star on a DM
+  const handleToggleStarMessage = (item: ChatMessageItem) => {
+    const currentlyStarred = dmActions.starredIds.has(item.id);
+    dmActions.toggleStar(item);
+    if (!currentUser?.id || !activeConv) return;
+    const details = getConvDetails(activeConv);
+    setStarredIndex((prev) => {
+      const next = currentlyStarred
+        ? prev.filter((e) => e.id !== item.id)
+        : [
+            {
+              id: item.id,
+              conversationId: activeConv.id,
+              convTitle: details.title,
+              senderName: item.senderName,
+              body: item.body || "Attachment",
+              createdAt: item.createdAt,
+            },
+            ...prev.filter((e) => e.id !== item.id),
+          ].slice(0, 100);
+      try {
+        window.localStorage.setItem(
+          `mosaic_msg_starred_index_${currentUser.id}`,
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const dmMemberNamesById = useMemo(() => {
     const map: Record<string, string> = {};
     if (activeConv) {
       for (const p of activeConv.participants) {
@@ -375,12 +878,99 @@ function MessagesPageContent() {
     }
   };
 
-  const normalizedDmMessages: ChatMessageItem[] = React.useMemo(() => {
+  // Compute highest read timestamp among other participants for blue double ticks
+  const otherReadCutoffTime = useMemo(() => {
+    if (!activeConv || !currentUser || messages.length === 0) return 0;
+    const msgTimeById = new Map<string, number>();
+    for (const m of messages) {
+      msgTimeById.set(m.id, new Date(m.created_at).getTime());
+    }
+    let maxReadTs = 0;
+    for (const p of activeConv.participants) {
+      if (p.id === currentUser.id || !p.last_read_message_id) continue;
+      const t = msgTimeById.get(p.last_read_message_id);
+      if (t && t > maxReadTs) maxReadTs = t;
+    }
+    return maxReadTs;
+  }, [activeConv, currentUser, messages]);
+
+  const normalizedDmMessages: ChatMessageItem[] = useMemo(() => {
     return messages.map((msg) => {
       const isMe = msg.sender_id === currentUser?.id;
+      const msgTs = new Date(msg.created_at).getTime();
+      const isReadByOther = isMe && otherReadCutoffTime > 0 && msgTs <= otherReadCutoffTime;
+
+      const mediaList = msg.media_asset_ids || [];
+      const audioUrls = mediaList.filter(isAudioUrl);
+      const imageUrls = mediaList.filter((u) => !isAudioUrl(u));
+      const snapMode = msg.snap_mode && msg.snap_mode !== "none" ? msg.snap_mode : null;
+
+      const snapCard = snapMode ? (
+        <div className="wa-snap-bubble">
+          {msg.snap_expired ? (
+            <div className="wa-snap-pill is-opened">
+              <EyeOff size={14} aria-hidden="true" />
+              <span>
+                {snapMode === "view_once" ? "Snap Opened" : "Snap Expired"}
+              </span>
+            </div>
+          ) : isMe ? (
+            <div className="wa-snap-pill is-sent">
+              <Flame size={14} aria-hidden="true" />
+              <span>
+                {snapMode === "view_once"
+                  ? "Sent View-Once Snap"
+                  : `Sent Replay Snap (${msg.snap_view_count || 0}/2 views)`}
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={openingSnapId === msg.id || !activeConvId}
+              onClick={async () => {
+                if (!activeConvId) return;
+                setOpeningSnapId(msg.id);
+                try {
+                  const res = await api.openConversationSnap(activeConvId, msg.id);
+                  setSnapLightbox(res);
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === msg.id
+                        ? {
+                            ...m,
+                            snap_view_count: res.snap_view_count,
+                            snap_viewed_at: res.snap_viewed_at,
+                            snap_expired: res.snap_expired,
+                            media_asset_ids: [],
+                          }
+                        : m
+                    )
+                  );
+                } catch (err: any) {
+                  toast.info(err?.message || "Snap is no longer available.");
+                } finally {
+                  setOpeningSnapId(null);
+                }
+              }}
+              className="wa-snap-pill is-ready"
+            >
+              <Eye size={14} aria-hidden="true" />
+              <span>
+                {openingSnapId === msg.id
+                  ? "Opening Snap…"
+                  : snapMode === "allow_replay" && (msg.snap_view_count || 0) > 0
+                    ? "Tap to Replay Snap (1 left)"
+                    : "Tap to View Snap"}
+              </span>
+            </button>
+          )}
+        </div>
+      ) : null;
+
       const extraContent =
-        msg.shared_post || msg.shared_event || (msg.media_asset_ids && msg.media_asset_ids.length > 0) ? (
+        snapCard || msg.shared_post || msg.shared_event || mediaList.length > 0 ? (
           <div className="wa-shared-stack">
+            {snapCard}
             {msg.shared_post && (
               <Link
                 href={`/feed?post=${msg.shared_post.id}`}
@@ -425,9 +1015,9 @@ function MessagesPageContent() {
               </Link>
             )}
 
-            {msg.media_asset_ids && msg.media_asset_ids.length > 0 && (
+            {!snapMode && imageUrls.length > 0 && (
               <div className="wa-media-stack">
-                {msg.media_asset_ids.map((url, idx) => (
+                {imageUrls.map((url, idx) => (
                   <img
                     key={idx}
                     src={url}
@@ -437,11 +1027,19 @@ function MessagesPageContent() {
                 ))}
               </div>
             )}
+
+            {audioUrls.length > 0 && (
+              <div className="wa-audio-stack">
+                {audioUrls.map((url, idx) => (
+                  <audio key={idx} controls src={url} className="wa-voice-audio" />
+                ))}
+              </div>
+            )}
           </div>
         ) : undefined;
 
       const primaryUrl =
-        (msg.media_asset_ids && msg.media_asset_ids[0]) ||
+        mediaList[0] ||
         (msg.shared_event ? `/spaces/${msg.shared_event.slug || msg.shared_event.id}` : null) ||
         (msg.shared_post ? `/feed?post=${msg.shared_post.id}` : null);
 
@@ -452,53 +1050,132 @@ function MessagesPageContent() {
         body: msg.body || "",
         createdAt: msg.created_at,
         reactions: localReactions[msg.id] || {},
-        mediaAssetIds: msg.media_asset_ids || [],
-        status: isMe ? "delivered" : undefined,
+        mediaAssetIds: mediaList,
+        status: isMe ? (isReadByOther ? "read" : "delivered") : undefined,
         extraContent,
         primaryUrl,
         isStarred: dmActions.starredIds.has(msg.id),
         isPinned: dmActions.pinnedMessageId === msg.id,
       };
     });
-  }, [messages, currentUser?.id, localReactions, dmActions.starredIds, dmActions.pinnedMessageId]);
+  }, [
+    messages,
+    currentUser?.id,
+    otherReadCutoffTime,
+    localReactions,
+    dmActions.starredIds,
+    dmActions.pinnedMessageId,
+    activeConvId,
+    openingSnapId,
+    toast,
+  ]);
 
-  const pinnedDmItem = normalizedDmMessages.find(
-    (m) => m.id === dmActions.pinnedMessageId
+  const pinnedDmItem = normalizedDmMessages.find((m) => m.id === dmActions.pinnedMessageId);
+
+  // Extract Media & Links for Right Chat Info Drawer
+  const drawerMedia = useMemo(() => {
+    const items: Array<{ id: string; url: string; kind: "image" | "audio"; createdAt: string }> = [];
+    for (const m of messages) {
+      for (const url of m.media_asset_ids || []) {
+        items.push({
+          id: `${m.id}-${items.length}`,
+          url,
+          kind: isAudioUrl(url) ? "audio" : "image",
+          createdAt: m.created_at,
+        });
+      }
+    }
+    return items.reverse();
+  }, [messages]);
+
+  const drawerLinks = useMemo(() => {
+    const items: Array<{
+      id: string;
+      label: string;
+      sublabel: string;
+      href: string;
+      external?: boolean;
+    }> = [];
+    for (const m of messages) {
+      if (m.shared_event) {
+        items.push({
+          id: `ev-${m.id}`,
+          label: m.shared_event.title,
+          sublabel: "Shared Event Space",
+          href: `/spaces/${m.shared_event.slug || m.shared_event.id}`,
+        });
+      }
+      if (m.shared_post) {
+        items.push({
+          id: `post-${m.id}`,
+          label: m.shared_post.title || m.shared_post.body || "Shared Post",
+          sublabel: `@${m.shared_post.author_username || "creator"}`,
+          href: `/feed?post=${m.shared_post.id}`,
+        });
+      }
+      for (const u of extractUrls(m.body || "")) {
+        items.push({
+          id: `url-${m.id}-${u}`,
+          label: u,
+          sublabel: new Date(m.created_at).toLocaleDateString(),
+          href: u,
+          external: true,
+        });
+      }
+    }
+    return items.reverse();
+  }, [messages]);
+
+  // Filter & Sort conversations (Pin to top, filter Unread / Direct / Groups / Archived)
+  const totalUnreadChats = useMemo(
+    () =>
+      conversations.filter(
+        (c) => c.unread_count > 0 && !prefs.archivedIds.includes(c.id)
+      ).length,
+    [conversations, prefs.archivedIds]
   );
 
-  // Helper to determine display title and avatar for a conversation
-  const getConvDetails = (conv: ConversationResponse) => {
-    if (conv.type === "group") {
-      return {
-        title: conv.title || "Group Conversation",
-        handle: `${conv.participants.length} participants`,
-        avatar: null,
-        isGroup: true,
-      };
-    }
-    const otherParticipant =
-      conv.participants.find((p) => p.id !== currentUser?.id) ||
-      conv.participants[0];
-    return {
-      title: otherParticipant?.display_name || "Direct Message",
-      handle: otherParticipant?.username ? `@${otherParticipant.username}` : "",
-      avatar: otherParticipant?.avatar_asset_id,
-      isGroup: false,
-      participant: otherParticipant,
-    };
-  };
+  const archivedCount = useMemo(
+    () => conversations.filter((c) => prefs.archivedIds.includes(c.id)).length,
+    [conversations, prefs.archivedIds]
+  );
 
-  // Filter conversations by search
-  const filteredConversations = conversations.filter((c) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    const details = getConvDetails(c);
-    return (
-      details.title.toLowerCase().includes(q) ||
-      details.handle.toLowerCase().includes(q) ||
-      (c.last_message?.body && c.last_message.body.toLowerCase().includes(q))
-    );
-  });
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return conversations
+      .filter((c) => {
+        const isArchived = prefs.archivedIds.includes(c.id);
+        if (inboxFilter === "archived") {
+          if (!isArchived) return false;
+        } else {
+          if (isArchived) return false;
+          if (inboxFilter === "unread" && c.unread_count === 0) return false;
+          if (inboxFilter === "direct" && c.type !== "direct") return false;
+          if (inboxFilter === "groups" && c.type !== "group") return false;
+        }
+
+        if (!q) return true;
+        const details = getConvDetails(c);
+        return (
+          details.title.toLowerCase().includes(q) ||
+          details.handle.toLowerCase().includes(q) ||
+          (c.last_message?.body && c.last_message.body.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        const aPin = prefs.pinnedIds.includes(a.id) ? 1 : 0;
+        const bPin = prefs.pinnedIds.includes(b.id) ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
+        const aTs = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
+        const bTs = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
+        return bTs - aTs;
+      });
+  }, [conversations, prefs.archivedIds, prefs.pinnedIds, inboxFilter, searchQuery, getConvDetails]);
+
+  const activeTypingNames = useMemo(() => {
+    if (!activeConvId) return [];
+    return Object.values(typingByConv[activeConvId] || {});
+  }, [activeConvId, typingByConv]);
 
   // Not authenticated
   if (!currentUser && !loadingConvs) {
@@ -526,327 +1203,612 @@ function MessagesPageContent() {
   }
 
   return (
-    <div className="mosaic-shell" style={{ height: "100vh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <div className="mosaic-shell msg-app-shell">
       <Header />
 
-      <main
-        style={{
-          flex: 1,
-          display: "flex",
-          maxWidth: "1280px",
-          width: "100%",
-          margin: "0 auto",
-          overflow: "hidden",
-          borderTop: "1px solid var(--mosaic-color-border-subtle)",
-        }}
-      >
-        {/* LEFT COLUMN: Conversation List */}
-        <div
-          style={{
-            width: activeConvId ? undefined : "100%",
-            maxWidth: "380px",
-            minWidth: "280px",
-            borderRight: "1px solid var(--mosaic-color-border-subtle)",
-            display: "flex",
-            flexDirection: "column",
-            background: "var(--mosaic-color-surface)",
-            height: "100%",
-          }}
-          className={activeConvId ? "messages-sidebar-hidden-mobile" : ""}
-        >
-          {/* Header & New Chat button */}
-          <div
-            style={{
-              padding: "16px",
-              borderBottom: "1px solid var(--mosaic-color-border-subtle)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
+      <main className="msg-workspace">
+        {/* 1. WHATSAPP-STYLE LEFT SLIM NAV RAIL */}
+        <nav className="wa-nav-rail" aria-label="Messaging sections">
+          <button
+            type="button"
+            onClick={() => setNavSection("chats")}
+            className={`wa-rail-btn ${navSection === "chats" ? "is-active" : ""}`}
+            aria-label="Chats"
+            title="Chats"
           >
-            <h2 style={{ fontSize: "1.25rem", fontWeight: 800, margin: 0 }}>Messages</h2>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => setIsNewChatModalOpen(true)}
-            >
-              <Plus size={16} /> New Chat
-            </Button>
+            <MessageSquare size={19} aria-hidden="true" />
+            {totalUnreadChats > 0 && (
+              <span className="wa-rail-badge">{totalUnreadChats > 9 ? "9+" : totalUnreadChats}</span>
+            )}
+            <span className="wa-rail-label">Chats</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNavSection("status")}
+            className={`wa-rail-btn ${navSection === "status" ? "is-active" : ""}`}
+            aria-label="Status Stories"
+            title="Status"
+          >
+            <CircleDashed size={19} aria-hidden="true" />
+            {statusStories.some((g) => g.has_unviewed) && (
+              <span className="wa-rail-dot" aria-hidden="true" />
+            )}
+            <span className="wa-rail-label">Status</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNavSection("spaces")}
+            className={`wa-rail-btn ${navSection === "spaces" ? "is-active" : ""}`}
+            aria-label="Space Chats"
+            title="Space Chats"
+          >
+            <Layers size={19} aria-hidden="true" />
+            <span className="wa-rail-label">Spaces</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNavSection("starred")}
+            className={`wa-rail-btn ${navSection === "starred" ? "is-active" : ""}`}
+            aria-label="Starred Messages"
+            title="Starred Messages"
+          >
+            <Star size={19} aria-hidden="true" />
+            <span className="wa-rail-label">Starred</span>
+          </button>
+        </nav>
+
+        {/* 2. LEFT PANEL: Chats / Space Chats / Starred */}
+        <aside className={`msg-sidebar ${activeConvId ? "messages-sidebar-hidden-mobile" : ""}`}>
+          <div className="msg-sidebar-header">
+            <h2 className="msg-sidebar-title">
+              {navSection === "chats"
+                ? "Messages"
+                : navSection === "status"
+                ? "Status & Notes"
+                : navSection === "spaces"
+                ? "Space Chats"
+                : "Starred Messages"}
+            </h2>
+            {navSection === "chats" ? (
+              <Button variant="primary" size="sm" onClick={() => setIsNewChatModalOpen(true)}>
+                <Plus size={15} /> New Chat
+              </Button>
+            ) : navSection === "status" ? (
+              <Button variant="primary" size="sm" onClick={() => setIsStatusCameraOpen(true)}>
+                <Camera size={14} /> Add Story
+              </Button>
+            ) : navSection === "spaces" ? (
+              <Link href="/create" className="msg-mini-link">
+                <Plus size={14} /> New Space
+              </Link>
+            ) : null}
           </div>
 
-          {/* Search bar */}
-          <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--mosaic-color-border-subtle)" }}>
-            <div className="mosaic-input-shell" style={{ padding: "7px 12px" }}>
-              <Search size={16} style={{ color: "var(--mosaic-color-text-secondary)", flexShrink: 0 }} aria-hidden="true" />
-              <input
-                type="text"
-                aria-label="Search conversations"
-                placeholder="Search conversations..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{ fontSize: "0.875rem" }}
-              />
-            </div>
-          </div>
+          {navSection === "chats" && (
+            <>
+              {/* Instagram Notes / 24h Status Bubble Strip */}
+              <div className="wa-notes-strip" aria-label="Friend Status Notes">
+                {(() => {
+                  const myNote = statusNotes.find((n) => n.user_id === currentUser?.id);
+                  const friendNotes = statusNotes.filter((n) => n.user_id !== currentUser?.id);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNoteTextInput(myNote?.note_text || "");
+                          setNoteEmojiInput(myNote?.emoji || "☕");
+                          setIsNoteModalOpen(true);
+                        }}
+                        className="wa-note-item"
+                      >
+                        <span className="wa-note-bubble">
+                          {myNote ? `${myNote.emoji ? `${myNote.emoji} ` : ""}${myNote.note_text}` : "+ Note"}
+                        </span>
+                        <Avatar name={currentUser?.display_name || "You"} size="sm" />
+                        <span className="wa-note-author">Your note</span>
+                      </button>
 
-          {/* List items */}
-          <div style={{ flex: 1, overflowY: "auto" }}>
-            {loadingConvs ? (
-              <div style={{ padding: "32px 16px", textAlign: "center", color: "var(--mosaic-color-text-muted)" }}>
-                Loading conversations...
+                      {friendNotes.map((note) => (
+                        <button
+                          key={note.user_id}
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const conv = await api.createConversation({
+                                type: "direct",
+                                participant_ids: [note.user_id],
+                              });
+                              setConversations((prev) => [
+                                conv,
+                                ...prev.filter((c) => c.id !== conv.id),
+                              ]);
+                              setActiveConvId(conv.id);
+                              router.replace(`/messages?conversation=${conv.id}`);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="wa-note-item"
+                          title={`Message ${note.user.display_name}`}
+                        >
+                          <span className="wa-note-bubble is-friend">
+                            {note.emoji ? `${note.emoji} ` : ""}
+                            {note.note_text}
+                          </span>
+                          <Avatar name={note.user.display_name} size="sm" />
+                          <span className="wa-note-author">{note.user.display_name}</span>
+                        </button>
+                      ))}
+                    </>
+                  );
+                })()}
               </div>
-            ) : filteredConversations.length === 0 ? (
-              <div style={{ padding: "48px 16px", textAlign: "center" }}>
-                <p style={{ color: "var(--mosaic-color-text-secondary)", fontSize: "0.875rem", marginBottom: "16px" }}>
-                  {searchQuery ? "No matching conversations found." : "No messages yet."}
-                </p>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setIsNewChatModalOpen(true)}
-                >
-                  <Plus size={15} /> Start a conversation
-                </Button>
-              </div>
-            ) : (
-              filteredConversations.map((conv) => {
-                const details = getConvDetails(conv);
-                const isSelected = conv.id === activeConvId;
-                const lastMsg = conv.last_message;
 
-                return (
+              {/* Search Conversations */}
+              <div className="msg-search-wrap">
+                <div className="mosaic-input-shell" style={{ padding: "6px 12px" }}>
+                  <Search size={15} style={{ color: "var(--mosaic-color-text-secondary)", flexShrink: 0 }} aria-hidden="true" />
+                  <input
+                    type="text"
+                    aria-label="Search conversations"
+                    placeholder="Search chats or messages..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    style={{ fontSize: "0.85rem" }}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="mosaic-clear-icon-btn"
+                      aria-label="Clear search"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* WhatsApp Filter Pills */}
+              <div className="wa-inbox-filters" role="group" aria-label="Filter conversations">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "unread", label: totalUnreadChats > 0 ? `Unread (${totalUnreadChats})` : "Unread" },
+                    { id: "direct", label: "Direct" },
+                    { id: "groups", label: "Groups" },
+                    { id: "archived", label: archivedCount > 0 ? `Archived (${archivedCount})` : "Archived" },
+                  ] as const
+                ).map((f) => (
                   <button
-                    key={conv.id}
+                    key={f.id}
                     type="button"
+                    onClick={() => setInboxFilter(f.id)}
+                    className={`wa-inbox-pill ${inboxFilter === f.id ? "is-active" : ""}`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Conversation List */}
+              <div className="msg-sidebar-list">
+                {loadingConvs ? (
+                  <div className="msg-sidebar-empty">Loading conversations...</div>
+                ) : filteredConversations.length === 0 ? (
+                  <div className="msg-sidebar-empty">
+                    <p style={{ marginBottom: "14px" }}>
+                      {searchQuery
+                        ? "No matching conversations."
+                        : inboxFilter === "unread"
+                        ? "No unread messages — all caught up!"
+                        : inboxFilter === "archived"
+                        ? "No archived chats."
+                        : "No conversations yet."}
+                    </p>
+
+                    {inboxFilter === "all" && !searchQuery && starterPeople.length > 0 && (
+                      <div className="msg-starter-list">
+                        <div className="msg-starter-heading">Quick start a chat</div>
+                        {starterPeople.map((person) => (
+                          <button
+                            key={person.id}
+                            type="button"
+                            disabled={startingUserId === person.id}
+                            onClick={() => void handleQuickStartChat(person)}
+                            className="msg-starter-row"
+                          >
+                            <Avatar name={person.display_name} size="sm" />
+                            <div className="msg-starter-meta">
+                              <span className="msg-starter-name">{person.display_name}</span>
+                              <span className="msg-starter-handle">
+                                {person.username ? `@${person.username}` : "Mosaic member"}
+                              </span>
+                            </div>
+                            <span className="msg-starter-cta">
+                              {startingUserId === person.id ? "..." : "Chat"}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setIsNewChatModalOpen(true)}
+                      style={{ marginTop: "12px" }}
+                    >
+                      <Plus size={14} /> Start New Chat
+                    </Button>
+                  </div>
+                ) : (
+                  filteredConversations.map((conv) => {
+                    const details = getConvDetails(conv);
+                    const isSelected = conv.id === activeConvId;
+                    const lastMsg = conv.last_message;
+                    const isPinned = prefs.pinnedIds.includes(conv.id);
+                    const isMuted = prefs.mutedIds.includes(conv.id);
+                    const isArchived = prefs.archivedIds.includes(conv.id);
+                    const typingHere = Object.values(typingByConv[conv.id] || {});
+                    const lastReadByOther =
+                      lastMsg &&
+                      lastMsg.sender_id === currentUser?.id &&
+                      conv.participants.some(
+                        (p) => p.id !== currentUser?.id && p.last_read_message_id === lastMsg.id
+                      );
+
+                    return (
+                      <div
+                        key={conv.id}
+                        className={`msg-conv-row-wrap ${isSelected ? "is-selected" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveConvId(conv.id);
+                            router.replace(`/messages?conversation=${conv.id}`);
+                          }}
+                          className="msg-conv-row"
+                        >
+                          <div style={{ position: "relative", flexShrink: 0 }}>
+                            {details.isGroup ? (
+                              <div className="msg-group-avatar">
+                                <Users size={20} />
+                              </div>
+                            ) : (
+                              <Avatar name={details.title} size="md" />
+                            )}
+                            {conv.unread_count > 0 && (
+                              <span className="msg-unread-badge">{conv.unread_count}</span>
+                            )}
+                          </div>
+
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="msg-conv-top">
+                              <span className={`msg-conv-name ${conv.unread_count > 0 ? "is-unread" : ""}`}>
+                                {details.title}
+                              </span>
+                              <div className="msg-conv-meta-right">
+                                {isMuted && <BellOff size={12} className="msg-conv-flag" aria-label="Muted" />}
+                                {isPinned && <Pin size={12} className="msg-conv-flag" aria-label="Pinned" />}
+                                {conv.last_message_at && (
+                                  <span className="msg-conv-time">
+                                    {new Date(conv.last_message_at).toLocaleTimeString([], {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className={`msg-conv-preview ${conv.unread_count > 0 ? "is-unread" : ""}`}>
+                              {typingHere.length > 0 ? (
+                                <span className="msg-typing-preview">typing...</span>
+                              ) : lastMsg ? (
+                                <>
+                                  {lastMsg.sender_id === currentUser?.id && (
+                                    <span className={`msg-row-tick ${lastReadByOther ? "is-read" : ""}`}>
+                                      {lastReadByOther ? (
+                                        <CheckCheck size={13} aria-hidden="true" />
+                                      ) : (
+                                        <Check size={13} aria-hidden="true" />
+                                      )}
+                                    </span>
+                                  )}
+                                  <span>
+                                    {lastMsg.shared_post_id ? "Shared post · " : ""}
+                                    {lastMsg.shared_event_id ? "Shared event · " : ""}
+                                    {lastMsg.body || "Attachment"}
+                                  </span>
+                                </>
+                              ) : (
+                                <span>{details.handle || "Start conversation"}</span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+
+                        {/* Row Menu Button */}
+                        <button
+                          type="button"
+                          className="msg-conv-menu-trigger"
+                          aria-label={`Chat options for ${details.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuConvId((cur) => (cur === conv.id ? null : conv.id));
+                          }}
+                        >
+                          <MoreVertical size={15} />
+                        </button>
+
+                        {openMenuConvId === conv.id && (
+                          <div className="msg-conv-dropdown" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => togglePref("pinnedIds", conv.id, "Pinned chat", "Unpinned chat")}
+                            >
+                              <Pin size={13} /> {isPinned ? "Unpin chat" : "Pin to top"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => togglePref("mutedIds", conv.id, "Notifications muted", "Unmuted")}
+                            >
+                              {isMuted ? <Bell size={13} /> : <BellOff size={13} />}{" "}
+                              {isMuted ? "Unmute" : "Mute notifications"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                togglePref("archivedIds", conv.id, "Chat archived", "Restored to inbox")
+                              }
+                            >
+                              <Archive size={13} /> {isArchived ? "Unarchive" : "Archive chat"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+
+          {/* STATUS TAB (WhatsApp Status / 24h Contact Stories) */}
+          {navSection === "status" && (
+            <div className="msg-sidebar-list">
+              <div className="wa-status-cta-card">
+                <button
+                  type="button"
+                  onClick={() => setIsStatusCameraOpen(true)}
+                  className="wa-status-my-row"
+                >
+                  <span className="wa-status-avatar-ring is-add">
+                    <Avatar name={currentUser?.display_name || "You"} size="sm" />
+                    <span className="wa-status-plus">
+                      <Plus size={11} />
+                    </span>
+                  </span>
+                  <div className="wa-status-meta">
+                    <strong>My Status</strong>
+                    <span>Tap to snap or share a 24h update</span>
+                  </div>
+                </button>
+              </div>
+
+              {statusStories.length === 0 ? (
+                <div className="msg-sidebar-empty">
+                  <p>No recent 24h Stories from your DM contacts yet. Share yours above!</p>
+                </div>
+              ) : (
+                statusStories.map((grp) => (
+                  <button
+                    key={grp.group_key}
+                    type="button"
+                    className="wa-status-my-row"
                     onClick={() => {
-                      setActiveConvId(conv.id);
-                      router.replace(`/messages?conversation=${conv.id}`);
-                    }}
-                    style={{
-                      display: "flex",
-                      width: "100%",
-                      textAlign: "left",
-                      alignItems: "center",
-                      gap: "12px",
-                      padding: "12px 16px",
-                      cursor: "pointer",
-                      border: "none",
-                      background: isSelected
-                        ? "var(--mosaic-color-brand-subtle)"
-                        : "transparent",
-                      borderBottom: "1px solid var(--mosaic-color-border-subtle)",
-                      transition: "background 0.15s ease",
+                      const items: StoryItem[] = grp.items.map((st) => ({
+                        id: st.id,
+                        authorId: st.author_id,
+                        authorName: st.author.display_name,
+                        mediaUrl: st.media_url,
+                        mimeType: st.mime_type,
+                        caption: st.caption || undefined,
+                        createdAt: st.created_at,
+                        likesCount: st.likes_count,
+                        viewsCount: st.views_count,
+                        storyKind: st.story_kind,
+                      }));
+                      setActiveStatusStories(items);
                     }}
                   >
-                    <div style={{ position: "relative" }}>
-                      {details.isGroup ? (
-                        <div
-                          style={{
-                            width: "44px",
-                            height: "44px",
-                            borderRadius: "50%",
-                            background: "var(--mosaic-color-surface-raised)",
-                            border: "1px solid var(--mosaic-color-border-subtle)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            color: "var(--mosaic-color-brand-primary)",
-                          }}
-                        >
-                          <Users size={22} />
-                        </div>
-                      ) : (
-                        <Avatar
-                          name={details.title}
-                          size="md"
-                        />
-                      )}
-                      {conv.unread_count > 0 && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            top: "-2px",
-                            right: "-2px",
-                            background: "var(--mosaic-color-brand-primary)",
-                            color: "#fff",
-                            fontSize: "0.6875rem",
-                            fontWeight: 700,
-                            borderRadius: "999px",
-                            minWidth: "18px",
-                            height: "18px",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            padding: "0 4px",
-                            border: "2px solid var(--mosaic-color-surface)",
-                          }}
-                        >
-                          {conv.unread_count}
-                        </span>
-                      )}
-                    </div>
-
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "baseline",
-                          marginBottom: "2px",
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontSize: "0.9375rem",
-                            fontWeight: conv.unread_count > 0 ? 800 : 600,
-                            color: "var(--mosaic-color-text-primary)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {details.title}
-                        </span>
-                        {conv.last_message_at && (
-                          <span
-                            style={{
-                              fontSize: "0.75rem",
-                              color: "var(--mosaic-color-text-muted)",
-                              flexShrink: 0,
-                            }}
-                          >
-                            {new Date(conv.last_message_at).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        style={{
-                          fontSize: "0.8125rem",
-                          color:
-                            conv.unread_count > 0
-                              ? "var(--mosaic-color-text-primary)"
-                              : "var(--mosaic-color-text-secondary)",
-                          fontWeight: conv.unread_count > 0 ? 600 : 400,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {lastMsg ? (
-                          <>
-                            {lastMsg.sender_id === currentUser?.id ? "You: " : ""}
-                            {lastMsg.shared_post_id ? "📌 Shared post" : ""}
-                            {lastMsg.shared_event_id ? "🎉 Shared event" : ""}
-                            {lastMsg.body || "Attachment"}
-                          </>
-                        ) : (
-                          details.handle || "Start conversation"
-                        )}
-                      </div>
+                    <span className={`wa-status-avatar-ring ${grp.has_unviewed ? "is-unviewed" : "is-seen"}`}>
+                      <Avatar name={grp.label} size="sm" />
+                    </span>
+                    <div className="wa-status-meta">
+                      <strong>{grp.label}</strong>
+                      <span>
+                        {grp.items.length} {grp.items.length === 1 ? "update" : "updates"} ·{" "}
+                        {new Date(grp.items[grp.items.length - 1].created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
                     </div>
                   </button>
-                );
-              })
-            )}
-          </div>
-        </div>
+                ))
+              )}
+            </div>
+          )}
 
-        {/* RIGHT COLUMN: Active Chat Stream & Input */}
-        <div
-          style={{
-            flex: 1,
-            display: "flex",
-            flexDirection: "column",
-            background: "var(--mosaic-color-surface-sunken)",
-            height: "100%",
-            position: "relative",
+          {/* SPACE CHATS TAB */}
+          {navSection === "spaces" && (
+            <div className="msg-sidebar-list">
+              {loadingSpaces ? (
+                <div className="msg-sidebar-empty">Loading Spaces...</div>
+              ) : mySpaces.length === 0 ? (
+                <div className="msg-sidebar-empty">
+                  <p style={{ marginBottom: "14px" }}>
+                    Join or create a Space to jump into its group topic channels here.
+                  </p>
+                  <Link href="/spaces">
+                    <Button variant="secondary" size="sm">Browse Spaces</Button>
+                  </Link>
+                </div>
+              ) : (
+                mySpaces.map((sp) => (
+                  <Link key={sp.id} href={`/spaces/${sp.id}?tab=chat`} className="msg-space-chat-row">
+                    <span
+                      className="msg-space-dot"
+                      style={{ backgroundColor: sp.cover_color || "var(--mosaic-color-brand-primary)" }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="msg-conv-name">{sp.title}</div>
+                      <div className="msg-conv-preview">
+                        <span style={{ textTransform: "capitalize" }}>{sp.template}</span> · Open live chat
+                      </div>
+                    </div>
+                    <ArrowUpRight size={15} style={{ color: "var(--mosaic-color-text-muted)" }} />
+                  </Link>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* GLOBAL STARRED MESSAGES TAB */}
+          {navSection === "starred" && (
+            <div className="msg-sidebar-list">
+              {starredIndex.length === 0 ? (
+                <div className="msg-sidebar-empty">
+                  <p>
+                    Star important messages in any chat via right-click or hover menu to keep them easy to find here.
+                  </p>
+                </div>
+              ) : (
+                starredIndex.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className="msg-starred-row"
+                    onClick={() => {
+                      setActiveConvId(entry.conversationId);
+                      setNavSection("chats");
+                      router.replace(`/messages?conversation=${entry.conversationId}`);
+                      setTimeout(() => jumpToDmMessage(entry.id), 350);
+                    }}
+                  >
+                    <div className="msg-conv-top">
+                      <span className="msg-conv-name">{entry.convTitle}</span>
+                      <span className="msg-conv-time">
+                        {new Date(entry.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <div className="msg-starred-body">
+                      <strong>{entry.senderName}:</strong> {entry.body}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </aside>
+
+        {/* 3. RIGHT COLUMN: Active Chat Stream & Composer */}
+        <section
+          className={`msg-chat-pane ${!activeConvId ? "messages-chat-hidden-mobile" : ""}`}
+          onDragOver={(e) => {
+            if (!activeConvId) return;
+            e.preventDefault();
+            setIsDragOver(true);
           }}
-          className={!activeConvId ? "messages-chat-hidden-mobile" : ""}
+          onDragLeave={() => setIsDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOver(false);
+            if (activeConvId) void handleAttachFiles(e.dataTransfer.files);
+          }}
         >
+          {isDragOver && (
+            <div className="wa-drop-overlay" aria-hidden="true">
+              <Upload size={28} />
+              <span>Drop image to attach to this chat</span>
+            </div>
+          )}
+
           {activeConvId && activeConv ? (
             <>
               {/* Active Conversation Header */}
               {(() => {
                 const details = getConvDetails(activeConv);
                 return (
-                  <div
-                    style={{
-                      padding: "12px 18px",
-                      background: "var(--mosaic-color-surface)",
-                      borderBottom: "1px solid var(--mosaic-color-border-subtle)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                  <div className="msg-chat-header">
+                    <div className="msg-chat-header-left">
                       <button
                         type="button"
                         onClick={() => {
                           setActiveConvId(null);
+                          setIsInfoDrawerOpen(false);
                           router.replace("/messages");
                         }}
-                        style={{
-                          background: "none",
-                          border: "none",
-                          cursor: "pointer",
-                          color: "var(--mosaic-color-text-secondary)",
-                          display: "flex",
-                          alignItems: "center",
-                          padding: "4px",
-                        }}
-                        className="messages-back-btn"
+                        className="messages-back-btn msg-back-btn"
                         title="Back to conversations"
+                        aria-label="Back to conversations"
                       >
-                        <ArrowLeft size={20} />
+                        <ArrowLeft size={19} />
                       </button>
 
                       {details.isGroup ? (
-                        <div
-                          style={{
-                            width: "38px",
-                            height: "38px",
-                            borderRadius: "50%",
-                            background: "var(--mosaic-color-brand-subtle)",
-                            color: "var(--mosaic-color-brand-primary)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          <Users size={18} />
+                        <div className="msg-group-avatar msg-group-avatar--sm">
+                          <Users size={17} />
                         </div>
                       ) : (
-                        <Avatar
-                          name={details.title}
-                          size="sm"
-                        />
+                        <Avatar name={details.title} size="sm" />
                       )}
 
-                      <div>
-                        <div style={{ fontSize: "1rem", fontWeight: 700, color: "var(--mosaic-color-text-primary)" }}>
-                          {details.title}
+                      <button
+                        type="button"
+                        className="msg-chat-identity-btn"
+                        onClick={() => setIsInfoDrawerOpen((v) => !v)}
+                        title="Open chat info"
+                      >
+                        <div className="msg-chat-title">{details.title}</div>
+                        <div className="msg-chat-sub">
+                          {activeTypingNames.length > 0 ? (
+                            <span className="msg-typing-preview">
+                              {activeTypingNames.length === 1
+                                ? "typing..."
+                                : `${activeTypingNames[0]} typing...`}
+                            </span>
+                          ) : (() => {
+                            const partnerId =
+                              activeConv.type === "direct"
+                                ? activeConv.participants.find((p) => p.id !== currentUser?.id)?.id
+                                : null;
+                            const partnerNote = partnerId
+                              ? statusNotes.find((n) => n.user_id === partnerId)
+                              : null;
+                            if (partnerNote) {
+                              return (
+                                <span style={{ color: "var(--mosaic-color-brand-strong)" }}>
+                                  {partnerNote.emoji ? `${partnerNote.emoji} ` : ""}
+                                  {partnerNote.note_text}
+                                </span>
+                              );
+                            }
+                            if (details.handle) return <span>{details.handle}</span>;
+                            return <span>Click for info</span>;
+                          })()}
                         </div>
-                        <div style={{ fontSize: "0.8125rem", color: "var(--mosaic-color-text-secondary)" }}>
-                          {!details.isGroup && details.participant?.username ? (
-                            <Link
-                              href={`/${details.participant.username}`}
-                              style={{ color: "var(--mosaic-color-brand-primary)", textDecoration: "none" }}
-                            >
-                              @{details.participant.username}
-                            </Link>
-                          ) : (
-                            details.handle
-                          )}
-                        </div>
-                      </div>
+                      </button>
                     </div>
 
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <div className="msg-chat-header-actions">
                       {messages.length > 0 && (
                         <>
                           <button
@@ -874,6 +1836,16 @@ function MessagesPageContent() {
                           </button>
                         </>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setIsInfoDrawerOpen((v) => !v)}
+                        className={`wa-sticky-search-btn ${isInfoDrawerOpen ? "active" : ""}`}
+                        title="Chat info & shared media"
+                        aria-label="Chat info & shared media"
+                      >
+                        <Info className="wa-sticky-search-icon" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -906,42 +1878,23 @@ function MessagesPageContent() {
 
               {/* Message Stream */}
               <div
-                style={{
-                  flex: 1,
-                  overflowY: "auto",
-                  padding: "20px 16px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "14px",
-                }}
+                ref={messagesScrollRef}
+                onScroll={handleStreamScroll}
+                className="msg-stream"
               >
+                {errorMsg && (
+                  <div className="msg-error-banner">{errorMsg}</div>
+                )}
+
                 {loadingMessages ? (
-                  <div style={{ padding: "40px", textAlign: "center", color: "var(--mosaic-color-text-muted)" }}>
-                    Loading messages...
-                  </div>
+                  <div className="msg-sidebar-empty">Loading messages...</div>
                 ) : messages.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: "64px 20px" }}>
-                    <div
-                      style={{
-                        width: "48px",
-                        height: "48px",
-                        borderRadius: "50%",
-                        background: "var(--mosaic-color-surface)",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        marginBottom: "12px",
-                        color: "var(--mosaic-color-brand-primary)",
-                      }}
-                    >
-                      <Sparkles size={24} />
+                  <div className="msg-empty-thread">
+                    <div className="msg-empty-thread-icon">
+                      <Sparkles size={22} />
                     </div>
-                    <h3 style={{ fontSize: "1.125rem", fontWeight: 700, margin: "0 0 6px" }}>
-                      Direct & Private Conversation
-                    </h3>
-                    <p style={{ fontSize: "0.875rem", color: "var(--mosaic-color-text-secondary)", margin: 0 }}>
-                      Send a message or share an event post to break the ice!
-                    </p>
+                    <h3>Private Conversation</h3>
+                    <p>Send a message, photo, or voice note to start talking.</p>
                   </div>
                 ) : (
                   (() => {
@@ -974,10 +1927,16 @@ function MessagesPageContent() {
                       const showDatePill = !prev || !isSameDay(prev.createdAt, item.createdAt);
                       const isGrouped = shouldGroupWithPrevious(item, prev);
                       const isOwnMsg = item.senderId === currentUser?.id;
+                      const showUnreadDivider = firstUnreadMsgId === item.id;
 
                       return (
                         <React.Fragment key={item.id}>
                           {showDatePill && <DateSeparatorPill label={formatDatePill(item.createdAt)} />}
+                          {showUnreadDivider && (
+                            <div className="wa-unread-divider">
+                              <span>Unread messages</span>
+                            </div>
+                          )}
                           <div id={`dm-msg-${item.id}`}>
                             <ChatBubble
                               message={item}
@@ -1034,7 +1993,7 @@ function MessagesPageContent() {
                               onCopy={dmActions.copyMessage}
                               onForward={(m) => dmActions.setForwardMessages([m])}
                               onPin={dmActions.togglePin}
-                              onStar={dmActions.toggleStar}
+                              onStar={handleToggleStarMessage}
                               onEnterSelectMode={dmActions.enterSelectMode}
                               onSaveAs={dmActions.saveAsMessage}
                               onShare={dmActions.shareMessage}
@@ -1049,6 +2008,12 @@ function MessagesPageContent() {
                 )}
                 <div ref={messagesEndRef} />
               </div>
+
+              <ScrollToBottomButton
+                visible={isScrolledUp}
+                unreadCount={unreadWhileScrolled}
+                onClick={scrollToBottom}
+              />
 
               {/* Message Input Bar or Selection Toolbar */}
               {dmActions.selectionMode ? (
@@ -1071,32 +2036,37 @@ function MessagesPageContent() {
               ) : (
                 <div>
                   {showAttachInput && (
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: "8px",
-                        padding: "8px 12px",
-                        background: "var(--mosaic-color-surface-sunken)",
-                        borderTop: "1px solid var(--mosaic-color-border-subtle)",
-                      }}
-                    >
+                    <div className="msg-attach-tray">
+                      <input
+                        ref={attachFileRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          void handleAttachFiles(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => attachFileRef.current?.click()}
+                      >
+                        <Upload size={13} /> Upload Photo
+                      </Button>
                       <input
                         type="url"
-                        placeholder="Paste photo/image URL..."
+                        placeholder="Or paste photo URL..."
                         value={attachUrl}
                         onChange={(e) => setAttachUrl(e.target.value)}
-                        style={{
-                          flex: 1,
-                          background: "none",
-                          border: "none",
-                          outline: "none",
-                          fontSize: "0.875rem",
-                          color: "var(--mosaic-color-text-primary)",
-                        }}
+                        className="msg-attach-url-input"
                       />
                       <Button
                         variant="primary"
                         size="sm"
+                        type="button"
                         onClick={() => {
                           if (attachUrl.trim()) {
                             setAttachments((prev) => [...prev, attachUrl.trim()]);
@@ -1110,7 +2080,9 @@ function MessagesPageContent() {
                       <Button
                         variant="ghost"
                         size="sm"
+                        type="button"
                         onClick={() => setShowAttachInput(false)}
+                        aria-label="Close attachment bar"
                       >
                         <X size={14} />
                       </Button>
@@ -1119,10 +2091,11 @@ function MessagesPageContent() {
 
                   <ChatComposer
                     value={messageText}
-                    onChange={setMessageText}
+                    onChange={handleComposerChange}
                     onSend={() => void handleSendMessage()}
                     isSending={sending}
                     placeholder="Type a message..."
+                    typingNames={activeTypingNames}
                     replyingTo={replyingTo}
                     onCancelReply={() => setReplyingTo(null)}
                     attachments={attachments}
@@ -1130,54 +2103,220 @@ function MessagesPageContent() {
                       setAttachments((prev) => prev.filter((_, i) => i !== idx))
                     }
                     onAttachClick={() => setShowAttachInput((v) => !v)}
+                    onVoiceNoteRecorded={handleVoiceNoteRecorded}
+                    extraToolbar={
+                      <button
+                        type="button"
+                        onClick={() => setIsDmSnapOpen(true)}
+                        className="wa-composer-icon-btn"
+                        aria-label="Send ephemeral Snap"
+                        title="Send Snap (View Once / Replay)"
+                      >
+                        <Camera size={19} />
+                      </button>
+                    }
                   />
                 </div>
               )}
             </>
           ) : (
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "var(--mosaic-color-text-secondary)",
-                padding: "40px",
-                textAlign: "center",
-              }}
-            >
-              <div
-                style={{
-                  width: "64px",
-                  height: "64px",
-                  borderRadius: "50%",
-                  background: "var(--mosaic-color-surface)",
-                  color: "var(--mosaic-color-brand-primary)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  marginBottom: "16px",
-                  boxShadow: "var(--mosaic-shadow-sm)",
-                }}
-              >
-                <MessageSquare size={32} />
+            <div className="msg-empty-welcome">
+              <div className="msg-empty-welcome-icon">
+                <MessageSquare size={30} />
               </div>
-              <h2 style={{ fontSize: "1.25rem", fontWeight: 700, margin: "0 0 8px", color: "var(--mosaic-color-text-primary)" }}>
-                Your Messages
-              </h2>
-              <p style={{ maxWidth: "340px", fontSize: "0.875rem", lineHeight: 1.5, margin: "0 0 24px" }}>
-                Select an existing conversation on the left or start a new chat with friends or teammates.
+              <h2>Your Messages</h2>
+              <p>
+                Select a chat on the left, jump into a Space live channel, or message someone directly.
               </p>
-              <Button
-                variant="primary"
-                onClick={() => setIsNewChatModalOpen(true)}
-              >
+              <Button variant="primary" onClick={() => setIsNewChatModalOpen(true)}>
                 <Plus size={16} /> Start New Chat
               </Button>
             </div>
           )}
-        </div>
+        </section>
+
+        {/* 4. WHATSAPP-STYLE RIGHT CHAT INFO DRAWER */}
+        {activeConvId && activeConv && isInfoDrawerOpen && (
+          <aside className="wa-info-drawer" aria-label="Chat Info">
+            {(() => {
+              const details = getConvDetails(activeConv);
+              const isPinned = prefs.pinnedIds.includes(activeConv.id);
+              const isMuted = prefs.mutedIds.includes(activeConv.id);
+              const isArchived = prefs.archivedIds.includes(activeConv.id);
+
+              return (
+                <>
+                  <div className="wa-drawer-header">
+                    <span>{details.isGroup ? "Group Info" : "Contact Info"}</span>
+                    <button
+                      type="button"
+                      onClick={() => setIsInfoDrawerOpen(false)}
+                      className="mosaic-clear-icon-btn"
+                      aria-label="Close info drawer"
+                    >
+                      <PanelRightClose size={17} />
+                    </button>
+                  </div>
+
+                  <div className="wa-drawer-profile">
+                    {details.isGroup ? (
+                      <div className="msg-group-avatar msg-group-avatar--lg">
+                        <Users size={28} />
+                      </div>
+                    ) : (
+                      <Avatar name={details.title} size="lg" />
+                    )}
+                    <h3>{details.title}</h3>
+                    {details.handle && (
+                      details.participant?.username ? (
+                        <Link href={`/${details.participant.username}`} className="wa-drawer-handle">
+                          {details.handle} <ArrowUpRight size={12} />
+                        </Link>
+                      ) : (
+                        <span className="wa-drawer-handle-muted">{details.handle}</span>
+                      )
+                    )}
+
+                    <div className="wa-drawer-quick-actions">
+                      <button
+                        type="button"
+                        onClick={() => togglePref("pinnedIds", activeConv.id, "Pinned chat", "Unpinned chat")}
+                        className={`wa-drawer-action-btn ${isPinned ? "is-active" : ""}`}
+                      >
+                        <Pin size={15} />
+                        <span>{isPinned ? "Pinned" : "Pin"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => togglePref("mutedIds", activeConv.id, "Notifications muted", "Unmuted")}
+                        className={`wa-drawer-action-btn ${isMuted ? "is-active" : ""}`}
+                      >
+                        {isMuted ? <BellOff size={15} /> : <Bell size={15} />}
+                        <span>{isMuted ? "Muted" : "Mute"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => togglePref("archivedIds", activeConv.id, "Archived", "Unarchived")}
+                        className={`wa-drawer-action-btn ${isArchived ? "is-active" : ""}`}
+                      >
+                        <Archive size={15} />
+                        <span>{isArchived ? "Archived" : "Archive"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="wa-drawer-tabs" role="tablist">
+                    {(
+                      [
+                        { id: "media", label: `Media (${drawerMedia.length})` },
+                        { id: "links", label: `Links (${drawerLinks.length})` },
+                        { id: "members", label: `Members (${activeConv.participants.length})` },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={infoDrawerTab === t.id}
+                        onClick={() => setInfoDrawerTab(t.id)}
+                        className={`wa-drawer-tab ${infoDrawerTab === t.id ? "is-active" : ""}`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="wa-drawer-body">
+                    {infoDrawerTab === "media" && (
+                      drawerMedia.length === 0 ? (
+                        <div className="wa-drawer-empty">No photos or voice notes shared yet.</div>
+                      ) : (
+                        <div className="wa-drawer-media-grid">
+                          {drawerMedia.map((item) =>
+                            item.kind === "audio" ? (
+                              <div key={item.id} className="wa-drawer-audio-item">
+                                <Mic size={16} />
+                                <audio controls src={item.url} />
+                              </div>
+                            ) : (
+                              <a
+                                key={item.id}
+                                href={item.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="wa-drawer-media-thumb"
+                              >
+                                <img src={item.url} alt="Shared media thumbnail" />
+                              </a>
+                            )
+                          )}
+                        </div>
+                      )
+                    )}
+
+                    {infoDrawerTab === "links" && (
+                      drawerLinks.length === 0 ? (
+                        <div className="wa-drawer-empty">No shared links, posts, or events yet.</div>
+                      ) : (
+                        <div className="wa-drawer-list">
+                          {drawerLinks.map((lnk) =>
+                            lnk.external ? (
+                              <a
+                                key={lnk.id}
+                                href={lnk.href}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="wa-drawer-link-row"
+                              >
+                                <Link2 size={15} />
+                                <div className="wa-drawer-link-meta">
+                                  <span>{lnk.label}</span>
+                                  <small>{lnk.sublabel}</small>
+                                </div>
+                              </a>
+                            ) : (
+                              <Link key={lnk.id} href={lnk.href} className="wa-drawer-link-row">
+                                <FileText size={15} />
+                                <div className="wa-drawer-link-meta">
+                                  <span>{lnk.label}</span>
+                                  <small>{lnk.sublabel}</small>
+                                </div>
+                              </Link>
+                            )
+                          )}
+                        </div>
+                      )
+                    )}
+
+                    {infoDrawerTab === "members" && (
+                      <div className="wa-drawer-list">
+                        {activeConv.participants.map((part) => (
+                          <div key={part.id} className="wa-drawer-member-row">
+                            <Avatar name={part.display_name} size="sm" />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div className="wa-drawer-member-name">
+                                {part.display_name}
+                                {part.id === currentUser?.id ? " (You)" : ""}
+                              </div>
+                              {part.username && (
+                                <Link href={`/${part.username}`} className="wa-drawer-member-handle">
+                                  @{part.username}
+                                </Link>
+                              )}
+                            </div>
+                            {part.role && part.role !== "member" && (
+                              <span className="wa-drawer-role-pill">{part.role}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </aside>
+        )}
       </main>
 
       {/* NEW CHAT MODAL */}
@@ -1187,6 +2326,7 @@ function MessagesPageContent() {
           onConversationCreated={(conv) => {
             setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
             setActiveConvId(conv.id);
+            setNavSection("chats");
             router.replace(`/messages?conversation=${conv.id}`);
             setIsNewChatModalOpen(false);
           }}
@@ -1204,7 +2344,216 @@ function MessagesPageContent() {
         onClose={() => dmActions.setForwardMessages([])}
       />
 
-      {/* Responsive mobile style overrides */}
+      {/* Quick Status Note Editor Modal */}
+      {isNoteModalOpen && (
+        <div className="modal-backdrop" onClick={() => setIsNoteModalOpen(false)}>
+          <div
+            className="modal-container"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "400px" }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Set 24h Status Note"
+          >
+            <div className="modal-header">
+              <h3 className="modal-title" style={{ margin: 0, fontSize: "1.02rem" }}>
+                Share a 24h Note
+              </h3>
+              <button
+                type="button"
+                className="modal-close-button"
+                onClick={() => setIsNoteModalOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!noteTextInput.trim()) return;
+                setIsSavingNote(true);
+                try {
+                  await api.upsertMyStatusNote({
+                    note_text: noteTextInput.trim(),
+                    emoji: noteEmojiInput,
+                  });
+                  await fetchNotesAndStatuses();
+                  setIsNoteModalOpen(false);
+                  toast.success("Status Note updated for 24h");
+                } catch (err: any) {
+                  toast.error(err?.message || "Failed to save Note.");
+                } finally {
+                  setIsSavingNote(false);
+                }
+              }}
+              style={{ padding: "18px 20px" }}
+            >
+              <div style={{ display: "flex", gap: "6px", marginBottom: "12px", flexWrap: "wrap" }}>
+                {["☕", "💻", "🎧", "✈️", "🎉", "🔥"].map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => setNoteEmojiInput(em)}
+                    className={`wa-note-emoji-pick ${noteEmojiInput === em ? "is-active" : ""}`}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                maxLength={80}
+                autoFocus
+                required
+                placeholder="Share a quick thought or vibe…"
+                value={noteTextInput}
+                onChange={(e) => setNoteTextInput(e.target.value)}
+                className="hl-modal-input"
+              />
+              <div style={{ display: "flex", justifyContent: "space-between", marginTop: "16px", gap: "8px" }}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={async () => {
+                    await api.clearMyStatusNote().catch(() => {});
+                    await fetchNotesAndStatuses();
+                    setIsNoteModalOpen(false);
+                  }}
+                >
+                  Clear Note
+                </Button>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => setIsNoteModalOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm" disabled={isSavingNote}>
+                    {isSavingNote ? "Saving…" : "Share Note"}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Status Story Camera */}
+      {isStatusCameraOpen && (
+        <CameraCaptureModal
+          captureContext="story"
+          headerTitle="Share 24h Status Story"
+          onClose={() => setIsStatusCameraOpen(false)}
+          onCapture={async (mediaUrl, caption, opts?: CaptureOptions) => {
+            setIsStatusCameraOpen(false);
+            try {
+              await api.createStory({
+                media_url: mediaUrl,
+                caption: caption.trim() || null,
+                story_kind: opts?.storyKind || "story",
+                visibility: "followers",
+              });
+              toast.success("Status Story posted for 24h");
+              void fetchNotesAndStatuses();
+            } catch (err: any) {
+              toast.error(err?.message || "Failed to post Status Story.");
+            }
+          }}
+        />
+      )}
+
+      {/* DM Snap Camera */}
+      {isDmSnapOpen && activeConvId && (
+        <CameraCaptureModal
+          captureContext="dm_snap"
+          onClose={() => setIsDmSnapOpen(false)}
+          onCapture={async (mediaUrl, caption, opts?: CaptureOptions) => {
+            setIsDmSnapOpen(false);
+            try {
+              const sent = await api.sendConversationMessage(activeConvId, {
+                body: caption.trim(),
+                media_asset_ids: [mediaUrl],
+                snap_mode: opts?.snapMode || "view_once",
+              });
+              setMessages((prev) =>
+                prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
+              );
+              // Also archive live snap to user's private Moments Archive
+              if (opts?.snapMode !== "none") {
+                void api
+                  .createStory({
+                    media_url: mediaUrl,
+                    caption: caption.trim() || null,
+                    story_kind: "instant",
+                    visibility: "followers",
+                    is_archived: true,
+                  })
+                  .catch(() => {});
+              }
+              scrollToBottom();
+            } catch (err: any) {
+              toast.error(err?.message || "Failed to send Snap.");
+            }
+          }}
+        />
+      )}
+
+      {/* Status Story Viewer */}
+      {activeStatusStories && (
+        <StoryViewerModal
+          stories={activeStatusStories}
+          onClose={() => {
+            setActiveStatusStories(null);
+            void fetchNotesAndStatuses();
+          }}
+          onStoryViewed={(sid) => void api.markStoryViewed(sid).catch(() => {})}
+          onLikeStory={(sid) => void api.toggleStoryLike(sid).catch(() => {})}
+          onSendReply={(sid, replyText) => {
+            const st = activeStatusStories.find((x) => x.id === sid);
+            if (!st || !currentUser || st.authorId === currentUser.id) return;
+            void api
+              .createConversation({ type: "direct", participant_ids: [st.authorId] })
+              .then((conv) =>
+                api.sendConversationMessage(conv.id, {
+                  body: `Replied to your status: "${replyText}"`,
+                })
+              )
+              .then(() => toast.success(`Sent reply to ${st.authorName}`))
+              .catch(() => {});
+          }}
+        />
+      )}
+
+      {/* View-Once / Replay Snap Lightbox */}
+      {snapLightbox && (
+        <div className="modal-backdrop" onClick={() => setSnapLightbox(null)}>
+          <div
+            className="wa-snap-lightbox"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Snap viewer"
+          >
+            <button
+              type="button"
+              onClick={() => setSnapLightbox(null)}
+              className="wa-snap-lightbox-close"
+              aria-label="Close Snap"
+            >
+              <X size={18} />
+            </button>
+            <div className="wa-snap-lightbox-badge">
+              {snapLightbox.snap_mode === "view_once"
+                ? "View Once · Vanishes on close"
+                : `Replay ${snapLightbox.snap_view_count}/2`}
+            </div>
+            {snapLightbox.media_asset_ids[0] && (
+              <img src={snapLightbox.media_asset_ids[0]} alt="Snap" />
+            )}
+            {snapLightbox.body && <p>{snapLightbox.body}</p>}
+          </div>
+        </div>
+      )}
+
       <style jsx global>{`
         @media (max-width: 768px) {
           .messages-sidebar-hidden-mobile {
@@ -1271,10 +2620,11 @@ const NewChatModal: React.FC<NewChatModalProps> = ({ onClose, onConversationCrea
         title: chatType === "group" ? groupTitle.trim() || undefined : undefined,
       });
       onConversationCreated(conv);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setError(
-        err.message ||
-          "Failed to start conversation. Recipient may have blocked you or privacy settings prevent messaging."
+        err instanceof Error
+          ? err.message
+          : "Failed to start conversation. Recipient may have blocked you or privacy settings prevent messaging."
       );
     } finally {
       setCreating(false);
@@ -1291,10 +2641,7 @@ const NewChatModal: React.FC<NewChatModalProps> = ({ onClose, onConversationCrea
     >
       <div
         className="mosaic-modal-panel"
-        style={{
-          maxWidth: "460px",
-          overflow: "hidden",
-        }}
+        style={{ maxWidth: "460px", overflow: "hidden" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
@@ -1454,7 +2801,7 @@ const NewChatModal: React.FC<NewChatModalProps> = ({ onClose, onConversationCrea
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" isLoading={creating}>
-              Create & Chat
+              Create &amp; Chat
             </Button>
           </div>
         </form>

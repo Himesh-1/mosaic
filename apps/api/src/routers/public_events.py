@@ -79,6 +79,7 @@ def public_response(event: PublicEvent) -> PublicEventResponse:
         description=event.description,
         category=event.category,
         tags=event.tags or [],
+        banner_url=event.banner_url,
         starts_at=_aware_utc(event.starts_at),
         ends_at=_aware_utc(event.ends_at),
         time_zone=event.time_zone,

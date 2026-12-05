@@ -80,6 +80,10 @@ class ConversationMessageResponse(BaseModel):
     shared_post: Optional[SharedPostPreview] = None
     shared_event_id: Optional[str] = None
     shared_event: Optional[SharedEventPreview] = None
+    snap_mode: str = "none"
+    snap_view_count: int = 0
+    snap_viewed_at: Optional[datetime] = None
+    snap_expired: bool = False
     created_at: datetime
 
 
@@ -106,6 +110,18 @@ class CreateMessageRequest(BaseModel):
     media_asset_ids: Optional[List[str]] = []
     shared_post_id: Optional[str] = None
     shared_event_id: Optional[str] = None
+    snap_mode: Optional[str] = "none"  # none, view_once, allow_replay
+
+
+class OpenSnapResponse(BaseModel):
+    message_id: str
+    conversation_id: str
+    snap_mode: str
+    snap_view_count: int
+    snap_viewed_at: datetime
+    snap_expired: bool
+    media_asset_ids: List[str] = []
+    body: str = ""
 
 
 class MarkReadRequest(BaseModel):
@@ -125,6 +141,7 @@ def format_message_dict(
     sender: User,
     shared_post: Optional[Post] = None,
     shared_event: Optional[Space] = None,
+    viewer_user_id: Optional[str] = None,
 ) -> dict:
     post_data = None
     if shared_post:
@@ -150,6 +167,21 @@ def format_message_dict(
             "starts_at": shared_event.starts_at.isoformat() if shared_event.starts_at else None,
         }
 
+    snap_mode = getattr(msg, "snap_mode", "none") or "none"
+    snap_view_count = getattr(msg, "snap_view_count", 0) or 0
+    snap_viewed_at = getattr(msg, "snap_viewed_at", None)
+    max_views = 1 if snap_mode == "view_once" else (2 if snap_mode == "allow_replay" else 0)
+    snap_expired = snap_mode != "none" and max_views > 0 and snap_view_count >= max_views
+
+    raw_media = msg.media_asset_ids or []
+    # Keep View-Once / Replay Snap media hidden until opened via /open-snap.
+    if snap_mode != "none" and viewer_user_id != msg.sender_id:
+        exposed_media: List[str] = []
+    elif snap_mode != "none" and snap_expired:
+        exposed_media = []
+    else:
+        exposed_media = raw_media
+
     return {
         "id": msg.id,
         "conversation_id": msg.conversation_id,
@@ -161,11 +193,15 @@ def format_message_dict(
             "avatar_asset_id": sender.avatar_asset_id,
         },
         "body": msg.body or "",
-        "media_asset_ids": msg.media_asset_ids or [],
+        "media_asset_ids": exposed_media,
         "shared_post_id": msg.shared_post_id,
         "shared_post": post_data,
         "shared_event_id": msg.shared_event_id,
         "shared_event": event_data,
+        "snap_mode": snap_mode,
+        "snap_view_count": snap_view_count,
+        "snap_viewed_at": snap_viewed_at,
+        "snap_expired": snap_expired,
         "created_at": msg.created_at,
     }
 
@@ -222,6 +258,7 @@ async def build_conversation_response(
             last_msg.sender,
             last_msg.shared_post,
             last_msg.shared_event,
+            viewer_user_id=current_user_id,
         )
         last_message_resp = ConversationMessageResponse(**formatted)
 
@@ -550,6 +587,7 @@ async def list_conversation_messages(
             msg.sender,
             msg.shared_post,
             msg.shared_event,
+            viewer_user_id=current_user.id,
         )
         formatted_messages.append(ConversationMessageResponse(**formatted))
 
@@ -643,6 +681,10 @@ async def send_conversation_message(
             )
 
     # 4. Create message
+    snap_mode = (payload.snap_mode or "none").strip().lower()
+    if snap_mode not in ("none", "view_once", "allow_replay"):
+        snap_mode = "none"
+
     msg_id = generate_id()
     now = utc_now()
     new_msg = ConversationMessage(
@@ -653,6 +695,9 @@ async def send_conversation_message(
         media_asset_ids=payload.media_asset_ids or [],
         shared_post_id=payload.shared_post_id,
         shared_event_id=payload.shared_event_id,
+        snap_mode=snap_mode,
+        snap_view_count=0,
+        snap_viewed_at=None,
         created_at=now,
     )
     db.add(new_msg)
@@ -668,7 +713,11 @@ async def send_conversation_message(
     all_parts_res = await db.execute(all_parts_stmt)
     all_user_ids = all_parts_res.scalars().all()
 
-    preview_text = (body[:100] + "...") if len(body) > 100 else (body or "Sent an attachment")
+    preview_text = (
+        "Sent a Snap"
+        if snap_mode != "none"
+        else ((body[:100] + "...") if len(body) > 100 else (body or "Sent an attachment"))
+    )
     for uid in all_user_ids:
         if uid != current_user.id:
             db.add(
@@ -685,20 +734,30 @@ async def send_conversation_message(
     await db.commit()
     await db.refresh(new_msg)
 
-    # 5. Format message response
-    formatted = format_message_dict(new_msg, current_user, shared_post, shared_event)
-    response_obj = ConversationMessageResponse(**formatted)
+    # 5. Format message response for sender
+    formatted_sender = format_message_dict(
+        new_msg, current_user, shared_post, shared_event, viewer_user_id=current_user.id
+    )
+    response_obj = ConversationMessageResponse(**formatted_sender)
 
-    # 6. WebSocket push to all conversation participants (including sender's other sessions)
-    ws_payload = {
-        "type": "conversation.message",
-        "conversation_id": conversation_id,
-        "message": {
-            **formatted,
-            "created_at": now.isoformat(),
-        },
-    }
+    # 6. WebSocket push to all conversation participants (mask snap payload for recipients)
     for uid in all_user_ids:
+        formatted_for_uid = format_message_dict(
+            new_msg, current_user, shared_post, shared_event, viewer_user_id=uid
+        )
+        ws_payload = {
+            "type": "conversation.message",
+            "conversation_id": conversation_id,
+            "message": {
+                **formatted_for_uid,
+                "created_at": now.isoformat(),
+                "snap_viewed_at": (
+                    formatted_for_uid["snap_viewed_at"].isoformat()
+                    if formatted_for_uid.get("snap_viewed_at")
+                    else None
+                ),
+            },
+        }
         await connection_manager.publish_to_user(uid, ws_payload)
 
     return response_obj
@@ -817,3 +876,92 @@ async def delete_conversation_message(
         await connection_manager.publish_to_user(uid, del_payload)
 
     return None
+
+
+@router.post("/{conversation_id}/messages/{message_id}/open-snap", response_model=OpenSnapResponse)
+async def open_conversation_snap(
+    conversation_id: str,
+    message_id: str,
+    current: Tuple[DeviceSession, User] = Depends(get_current_user_and_session),
+    db: AsyncSession = Depends(get_db),
+) -> OpenSnapResponse:
+    """Open an ephemeral View-Once or Allow-Replay Snap message, consuming one view."""
+    _, current_user = current
+
+    part_res = await db.execute(
+        select(ConversationParticipant).where(
+            ConversationParticipant.conversation_id == conversation_id,
+            ConversationParticipant.user_id == current_user.id,
+        )
+    )
+    if not part_res.scalars().first():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a participant in this conversation.",
+        )
+
+    msg = await db.get(ConversationMessage, message_id)
+    if not msg or msg.conversation_id != conversation_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Snap message not found.")
+
+    snap_mode = getattr(msg, "snap_mode", "none") or "none"
+    if snap_mode == "none":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message is not an ephemeral Snap.")
+
+    max_views = 1 if snap_mode == "view_once" else 2
+    current_views = getattr(msg, "snap_view_count", 0) or 0
+    if current_views >= max_views:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="This Snap has already been opened and expired.")
+
+    now = utc_now()
+    if msg.sender_id == current_user.id:
+        media_urls = list(msg.media_asset_ids or [])
+        return OpenSnapResponse(
+            message_id=message_id,
+            conversation_id=conversation_id,
+            snap_mode=snap_mode,
+            snap_view_count=current_views,
+            snap_viewed_at=msg.snap_viewed_at or now,
+            snap_expired=current_views >= max_views,
+            media_asset_ids=media_urls,
+            body=msg.body or "",
+        )
+
+    msg.snap_view_count = current_views + 1
+    msg.snap_viewed_at = now
+    media_urls = list(msg.media_asset_ids or [])
+    new_expired = msg.snap_view_count >= max_views
+
+    # Clear stored media once consumed so it cannot be recovered later
+    if new_expired:
+        msg.media_asset_ids = []
+
+    await db.commit()
+
+    all_parts_res = await db.execute(
+        select(ConversationParticipant.user_id).where(
+            ConversationParticipant.conversation_id == conversation_id,
+        )
+    )
+    snap_ws = {
+        "type": "conversation.snap_opened",
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "opened_by": current_user.id,
+        "snap_view_count": msg.snap_view_count,
+        "snap_viewed_at": now.isoformat(),
+        "snap_expired": new_expired,
+    }
+    for uid in all_parts_res.scalars().all():
+        await connection_manager.publish_to_user(uid, snap_ws)
+
+    return OpenSnapResponse(
+        message_id=message_id,
+        conversation_id=conversation_id,
+        snap_mode=snap_mode,
+        snap_view_count=msg.snap_view_count,
+        snap_viewed_at=now,
+        snap_expired=new_expired,
+        media_asset_ids=media_urls,
+        body=msg.body or "",
+    )

@@ -1565,6 +1565,8 @@ export default function SpaceDetailPage() {
         spaceId={activeSpace.id}
         spaceTitle={activeSpace.title}
         isHost={isHost}
+        entryPin={activeSpace.entry_pin}
+        customSlug={activeSpace.custom_slug}
       />
       <CreatePollModal
         isOpen={isPollModalOpen}

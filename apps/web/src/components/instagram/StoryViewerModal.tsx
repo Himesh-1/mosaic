@@ -11,6 +11,7 @@ import {
   Play,
   Flame,
   Sparkles,
+  Bookmark,
 } from "lucide-react";
 import { Avatar } from "../Avatar";
 
@@ -23,6 +24,8 @@ export interface StoryItem {
   caption?: string;
   createdAt: string;
   likesCount?: number;
+  viewsCount?: number;
+  storyKind?: string;
 }
 
 interface StoryViewerModalProps {
@@ -31,6 +34,8 @@ interface StoryViewerModalProps {
   onClose: () => void;
   onSendReply?: (storyId: string, replyText: string) => void;
   onLikeStory?: (storyId: string) => void;
+  onStoryViewed?: (storyId: string) => void;
+  onPinToHighlight?: (story: StoryItem) => void;
 }
 
 const STORY_DURATION_MS = 5000;
@@ -41,6 +46,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onClose,
   onSendReply,
   onLikeStory,
+  onStoryViewed,
+  onPinToHighlight,
 }) => {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [progress, setProgress] = useState(0); // 0 to 100
@@ -57,6 +64,14 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const startTimeRef = useRef<number>(Date.now());
   const elapsedBeforePauseRef = useRef<number>(0);
   const lastTapRef = useRef<number>(0);
+  const viewedReportedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (currentStory && onStoryViewed && !viewedReportedRef.current.has(currentStory.id)) {
+      viewedReportedRef.current.add(currentStory.id);
+      onStoryViewed(currentStory.id);
+    }
+  }, [currentStory, onStoryViewed]);
 
   const goToNext = useCallback(() => {
     if (currentIndex < stories.length - 1) {
@@ -319,11 +334,43 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                   hour: "2-digit",
                   minute: "2-digit",
                 })}
+                {currentStory.storyKind === "instant" ? " · Instant Moment" : ""}
+                {typeof currentStory.viewsCount === "number" && currentStory.viewsCount > 0
+                  ? ` · ${currentStory.viewsCount} views`
+                  : ""}
               </div>
             </div>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            {onPinToHighlight && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPaused(true);
+                  onPinToHighlight(currentStory);
+                }}
+                style={{
+                  height: "32px",
+                  padding: "0 10px",
+                  borderRadius: "9999px",
+                  backgroundColor: "rgba(0, 0, 0, 0.45)",
+                  border: "1px solid rgba(255,255,255,0.22)",
+                  color: "#ffffff",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  fontSize: "0.72rem",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  backdropFilter: "blur(8px)",
+                }}
+                title="Pin to Highlight"
+              >
+                <Bookmark size={12} />
+                <span>Highlight</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsPaused((p) => !p)}

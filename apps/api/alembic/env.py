@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 from logging.config import fileConfig
-from sqlalchemy import pool, text
+from sqlalchemy import create_engine, pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from alembic import context
@@ -87,6 +87,14 @@ async def run_async_migrations() -> None:
 
 
 def run_migrations_online() -> None:
+    if db_url.startswith("sqlite"):
+        # Use synchronous SQLite for Alembic migrations to avoid aiosqlite thread stalls on Windows.
+        sync_url = db_url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+        connectable = create_engine(sync_url, poolclass=pool.NullPool)
+        with connectable.connect() as connection:
+            do_run_migrations(connection)
+        connectable.dispose()
+        return
     asyncio.run(run_async_migrations())
 
 

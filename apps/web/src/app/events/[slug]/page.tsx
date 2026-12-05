@@ -257,10 +257,20 @@ export default function PublicEventDetailPage() {
         )}
         {event && (
           <article className="public-event-detail">
-            <div className="public-event-detail__art" aria-hidden="true">
-              <CalendarDays size={34} />
-              Public Event
-            </div>
+            {event.banner_url ? (
+              <div className="public-event-detail__art public-event-detail__art--image">
+                <img
+                  src={event.banner_url}
+                  alt={event.title}
+                  style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                />
+              </div>
+            ) : (
+              <div className="public-event-detail__art" aria-hidden="true">
+                <CalendarDays size={34} />
+                Public Event
+              </div>
+            )}
             <div className="public-event-detail__content">
               <div className="public-event-card__eyebrow">
                 <span

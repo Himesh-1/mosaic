@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
-from sqlalchemy import String, DateTime, ForeignKey, Index, JSON, Text
+from sqlalchemy import String, Integer, DateTime, ForeignKey, Index, JSON, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from apps.api.src.database import Base
 
@@ -87,6 +87,9 @@ class ConversationMessage(Base):
     shared_event_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("spaces.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    snap_mode: Mapped[str] = mapped_column(String(20), default="none", nullable=False)  # none, view_once, allow_replay
+    snap_view_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    snap_viewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     # Relationships

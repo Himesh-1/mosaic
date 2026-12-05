@@ -21,6 +21,7 @@ from apps.api.src.models.conversation import Conversation, ConversationParticipa
 from apps.api.src.models.privacy import UserBlock, UserMute
 from apps.api.src.models.report import Report
 from apps.api.src.models.wedding import WeddingFunction, WeddingWish
+from apps.api.src.models.social import Story, StoryInteraction, Highlight, HighlightItem, UserStatusNote
 
 __all__ = [
     "User",
@@ -63,4 +64,9 @@ __all__ = [
     "Report",
     "WeddingFunction",
     "WeddingWish",
+    "Story",
+    "StoryInteraction",
+    "Highlight",
+    "HighlightItem",
+    "UserStatusNote",
 ]

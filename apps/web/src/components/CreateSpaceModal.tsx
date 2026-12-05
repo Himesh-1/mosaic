@@ -49,6 +49,7 @@ import {
 interface CreateSpaceModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTemplate?: string;
 }
 
 // Icon mapper for dynamic module rendering
@@ -93,6 +94,7 @@ const CATEGORY_LABELS: Record<ModuleCategory, { title: string; color: string }> 
 export const CreateSpaceModal: React.FC<CreateSpaceModalProps> = ({
   isOpen,
   onClose,
+  initialTemplate,
 }) => {
   const router = useRouter();
   const [title, setTitle] = useState("");
@@ -116,12 +118,18 @@ export const CreateSpaceModal: React.FC<CreateSpaceModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (initialTemplate && TEMPLATE_REGISTRY[initialTemplate]) {
+      const tmplDef = TEMPLATE_REGISTRY[initialTemplate];
+      setTemplate(initialTemplate);
+      setCoverColor(tmplDef.color);
+      setSelectedCapabilities(getDefaultCapabilitiesForTemplate(initialTemplate));
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, initialTemplate, onClose]);
 
   if (!isOpen) return null;
 

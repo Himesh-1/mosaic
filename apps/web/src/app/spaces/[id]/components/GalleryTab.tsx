@@ -19,6 +19,7 @@ import { Button } from "../../../../components/Button";
 import { SpaceStoriesBar } from "../../../../components/instagram/SpaceStoriesBar";
 import { InstagramMediaFeed } from "../../../../components/instagram/InstagramMediaFeed";
 import { StoryItem } from "../../../../components/instagram/StoryViewerModal";
+import { MomentsHighlightsRow } from "../../../../components/instagram/MomentsHighlightsRow";
 import { api, WeddingFunction } from "../../../../lib/api";
 import { PhotographerWorkspaceModal } from "../../../../components/wedding/PhotographerWorkspaceModal";
 import { PrintableWeddingQRModal } from "../../../../components/wedding/PrintableWeddingQRModal";
@@ -46,7 +47,7 @@ export function GalleryTab({
   eventType,
   template,
 }: GalleryTabProps) {
-  const [localStories, setLocalStories] = useState<StoryItem[]>([]);
+  const [persistedStories, setPersistedStories] = useState<StoryItem[]>([]);
   const [functions, setFunctions] = useState<WeddingFunction[]>([]);
   const [selectedFunctionId, setSelectedFunctionId] = useState<string>("all");
   const [photographerOnly, setPhotographerOnly] = useState<boolean>(false);
@@ -114,6 +115,35 @@ export function GalleryTab({
     return true;
   });
 
+  useEffect(() => {
+    if (!spaceId) return;
+    let active = true;
+    api
+      .listStories({ spaceId })
+      .then((groups) => {
+        if (!active) return;
+        const flat: StoryItem[] = groups.flatMap((g) =>
+          g.items.map((st) => ({
+            id: st.id,
+            authorId: st.author_id,
+            authorName: st.author.display_name,
+            mediaUrl: st.media_url,
+            mimeType: st.mime_type,
+            caption: st.caption || undefined,
+            createdAt: st.created_at,
+            likesCount: st.likes_count,
+            viewsCount: st.views_count,
+            storyKind: st.story_kind,
+          }))
+        );
+        setPersistedStories(flat);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [spaceId]);
+
   // Derive stories from image assets
   const assetStories: StoryItem[] = assets
     .filter(
@@ -132,19 +162,44 @@ export function GalleryTab({
       createdAt: a.created_at,
     }));
 
-  const combinedStories = [...localStories, ...assetStories];
+  const combinedStories = [...persistedStories, ...assetStories];
 
-  const handleAddStory = (mediaUrl: string, caption: string) => {
-    const newStory: StoryItem = {
-      id: `story-${Date.now()}`,
-      authorId: currentUser?.id || "you",
-      authorName: currentUser?.display_name || "You",
-      mediaUrl,
-      mimeType: "image/jpeg",
-      caption,
-      createdAt: new Date().toISOString(),
-    };
-    setLocalStories((prev) => [newStory, ...prev]);
+  const handleAddStory = async (mediaUrl: string, caption: string) => {
+    if (!spaceId) return;
+    try {
+      const created = await api.createStory({
+        space_id: spaceId,
+        media_url: mediaUrl,
+        caption: caption.trim() || null,
+        visibility: "space",
+        story_kind: "story",
+        is_archived: true,
+      });
+      const newStory: StoryItem = {
+        id: created.id,
+        authorId: created.author_id,
+        authorName: created.author.display_name,
+        mediaUrl: created.media_url,
+        mimeType: created.mime_type,
+        caption: created.caption || undefined,
+        createdAt: created.created_at,
+        likesCount: created.likes_count,
+        viewsCount: created.views_count,
+        storyKind: created.story_kind,
+      };
+      setPersistedStories((prev) => [newStory, ...prev]);
+    } catch {
+      const fallback: StoryItem = {
+        id: `story-${Date.now()}`,
+        authorId: currentUser?.id || "you",
+        authorName: currentUser?.display_name || "You",
+        mediaUrl,
+        mimeType: "image/jpeg",
+        caption,
+        createdAt: new Date().toISOString(),
+      };
+      setPersistedStories((prev) => [fallback, ...prev]);
+    }
   };
 
   return (
@@ -153,8 +208,20 @@ export function GalleryTab({
       <SpaceStoriesBar
         stories={combinedStories}
         currentUser={currentUser}
-        onAddStory={handleAddStory}
+        onAddStory={isCompleted ? undefined : (url, cap) => void handleAddStory(url, cap)}
       />
+
+      {/* 1b. Permanent Space Highlights */}
+      {spaceId && (
+        <div style={{ marginBottom: "16px" }}>
+          <MomentsHighlightsRow
+            spaceId={spaceId}
+            canManage={!isCompleted}
+            title="Space Highlights"
+            authorFallbackName="Space Highlight"
+          />
+        </div>
+      )}
 
       {/* 2. Vault Header Row */}
       <div

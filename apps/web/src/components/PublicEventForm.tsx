@@ -16,6 +16,7 @@ interface FormState {
   description: string;
   category: string;
   tags: string;
+  bannerUrl: string;
   startsAt: string;
   endsAt: string;
   timeZone: string;
@@ -41,6 +42,7 @@ function fromEvent(event: OrganizerPublicEventResponse): FormState {
     description: event.description || "",
     category: event.category || "",
     tags: (event.tags || []).join(", "),
+    bannerUrl: event.banner_url || "",
     startsAt: localDateTime(new Date(event.starts_at)),
     endsAt: localDateTime(new Date(event.ends_at)),
     timeZone: event.time_zone,
@@ -65,6 +67,7 @@ function defaultState(): FormState {
     description: "",
     category: "",
     tags: "",
+    bannerUrl: "",
     startsAt: localDateTime(starts),
     endsAt: localDateTime(ends),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
@@ -123,6 +126,7 @@ export function PublicEventForm({
         .split(",")
         .map((tag) => tag.trim())
         .filter(Boolean),
+      banner_url: form.bannerUrl.trim() || null,
       starts_at: new Date(form.startsAt).toISOString(),
       ends_at: new Date(form.endsAt).toISOString(),
       time_zone: form.timeZone,
@@ -195,6 +199,78 @@ export function PublicEventForm({
               placeholder="Comma separated, up to 8"
             />
           </label>
+        </div>
+        <div className="public-event-field">
+          <span>Banner image (optional)</span>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <input
+              type="text"
+              style={{ flex: "1 1 240px" }}
+              value={form.bannerUrl.startsWith("data:") ? "[Uploaded image ready]" : form.bannerUrl}
+              onChange={(e) => set("bannerUrl", e.target.value)}
+              placeholder="Paste image URL (https://...) or upload a cover"
+            />
+            <label className="button button--secondary button--sm" style={{ cursor: "pointer" }}>
+              Upload Cover
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const dataUrl = reader.result as string;
+                    const img = new window.Image();
+                    img.onload = () => {
+                      const maxW = 1200;
+                      const scale = img.width > maxW ? maxW / img.width : 1;
+                      const canvas = document.createElement("canvas");
+                      canvas.width = Math.round(img.width * scale);
+                      canvas.height = Math.round(img.height * scale);
+                      const ctx = canvas.getContext("2d");
+                      if (ctx) {
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        set("bannerUrl", canvas.toDataURL("image/jpeg", 0.84));
+                      } else {
+                        set("bannerUrl", dataUrl);
+                      }
+                    };
+                    img.onerror = () => set("bannerUrl", dataUrl);
+                    img.src = dataUrl;
+                  };
+                  reader.readAsDataURL(file);
+                }}
+              />
+            </label>
+            {form.bannerUrl && (
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                onClick={() => set("bannerUrl", "")}
+              >
+                Remove
+              </button>
+            )}
+          </div>
+          {form.bannerUrl && (
+            <div
+              style={{
+                marginTop: "8px",
+                borderRadius: "12px",
+                overflow: "hidden",
+                maxHeight: "180px",
+                border: "1px solid var(--mosaic-color-border-subtle)",
+              }}
+            >
+              <img
+                src={form.bannerUrl}
+                alt="Event banner preview"
+                style={{ width: "100%", height: "160px", objectFit: "cover", display: "block" }}
+              />
+            </div>
+          )}
         </div>
       </section>
 

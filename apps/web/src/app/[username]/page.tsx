@@ -40,6 +40,7 @@ import { ClaimUsernameModal } from "../../components/ClaimUsernameModal";
 import { ReportModal } from "../../components/ReportModal";
 import { VerticalReelsViewer } from "../../components/feed/VerticalReelsViewer";
 import { PostCard } from "../../components/feed/PostCard";
+import { MomentsHighlightsRow } from "../../components/instagram/MomentsHighlightsRow";
 
 export default function UserProfilePage() {
   const params = useParams();
@@ -482,6 +483,16 @@ export default function UserProfilePage() {
                     <strong>{profile.attended_events?.length || 0}</strong>
                     <span style={{ color: "var(--mosaic-color-text-secondary)" }}>Spaces</span>
                   </div>
+                </div>
+
+                {/* Instagram-style Permanent Highlights */}
+                <div style={{ marginTop: "16px" }}>
+                  <MomentsHighlightsRow
+                    userId={profile.id}
+                    canManage={isOwner}
+                    title="Highlights"
+                    authorFallbackName={profile.display_name}
+                  />
                 </div>
 
                 {/* Skills Chips */}

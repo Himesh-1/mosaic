@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from apps.api.src.config import get_settings
 import apps.api.src.database as db_module
 from apps.api.src.models.activity import ActivityEvent
+from apps.api.src.models.conversation import ConversationParticipant
 from apps.api.src.models.membership import Membership
 from apps.api.src.models.space import Space
 from apps.api.src.models.session import DeviceSession
@@ -396,6 +397,29 @@ async def websocket_realtime_endpoint(
                             "display_name": user.display_name,
                         },
                     )
+
+            # 4b. Handle Direct/Group Conversation Typing Indicators (ephemeral, authorized per participant)
+            elif msg_type in ("conversation.typing.start", "conversation.typing.stop"):
+                conv_id = msg.get("conversation_id")
+                if conv_id:
+                    async with db_module.AsyncSessionLocal() as db:
+                        part_res = await db.execute(
+                            select(ConversationParticipant.user_id).where(
+                                ConversationParticipant.conversation_id == conv_id
+                            )
+                        )
+                        participant_ids = list(part_res.scalars().all())
+                    if user.id in participant_ids:
+                        typing_payload = {
+                            "type": "conversation.typing",
+                            "conversation_id": conv_id,
+                            "user_id": user.id,
+                            "display_name": user.display_name,
+                            "is_typing": msg_type == "conversation.typing.start",
+                        }
+                        for uid in participant_ids:
+                            if uid != user.id:
+                                await connection_manager.publish_to_user(uid, typing_payload)
 
             # 5. Handle Live Stage Reactions (Ephemeral crowd energy, no DB persistence)
             elif msg_type == "stage.reaction":

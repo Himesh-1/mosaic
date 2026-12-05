@@ -15798,6 +15798,76 @@
         }
       }
     },
+    "/api/v1/spaces/{space_id}/channels/{channel_id}/messages/{message_id}": {
+      "delete": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Delete Channel Message",
+        "description": "Delete a channel message (allowed for message author or Space host).",
+        "operationId": "delete_channel_message_api_v1_spaces__space_id__channels__channel_id__messages__message_id__delete",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Space Id"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Channel Id"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Message Id"
+            }
+          },
+          {
+            "name": "mosaic_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mosaic Session"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/posts": {
       "get": {
         "tags": [
@@ -16798,6 +16868,67 @@
         }
       }
     },
+    "/api/v1/conversations/{conversation_id}/messages/{message_id}": {
+      "delete": {
+        "tags": [
+          "Conversations"
+        ],
+        "summary": "Delete Conversation Message",
+        "description": "Delete a direct/group conversation message sent by the current user.",
+        "operationId": "delete_conversation_message_api_v1_conversations__conversation_id__messages__message_id__delete",
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Message Id"
+            }
+          },
+          {
+            "name": "mosaic_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mosaic Session"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/discover/search": {
       "get": {
         "tags": [
@@ -16924,6 +17055,22 @@
               "title": "Limit"
             },
             "description": "Max results per category"
+          },
+          {
+            "name": "mosaic_session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mosaic Session"
+            }
           }
         ],
         "responses": {
@@ -21032,6 +21179,18 @@
             "maxItems": 8,
             "title": "Tags"
           },
+          "banner_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1500000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Banner Url"
+          },
           "starts_at": {
             "type": "string",
             "format": "date-time",
@@ -22524,6 +22683,17 @@
             "title": "Tags",
             "default": []
           },
+          "banner_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Banner Url"
+          },
           "starts_at": {
             "type": "string",
             "format": "date-time",
@@ -22657,6 +22827,22 @@
             "type": "boolean",
             "title": "Is Private",
             "default": false
+          },
+          "is_following": {
+            "type": "boolean",
+            "title": "Is Following",
+            "default": false
+          },
+          "follow_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Status"
           }
         },
         "type": "object",
@@ -26053,6 +26239,17 @@
             "type": "array",
             "title": "Tags"
           },
+          "banner_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Banner Url"
+          },
           "starts_at": {
             "type": "string",
             "format": "date-time",
@@ -27095,6 +27292,17 @@
             },
             "type": "array",
             "title": "Tags"
+          },
+          "banner_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Banner Url"
           },
           "starts_at": {
             "type": "string",
@@ -31621,6 +31829,18 @@
               }
             ],
             "title": "Tags"
+          },
+          "banner_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1500000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Banner Url"
           },
           "starts_at": {
             "anyOf": [

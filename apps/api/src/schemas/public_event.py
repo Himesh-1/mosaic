@@ -5,6 +5,30 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+def _sanitize_banner_url(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    lower = cleaned.lower()
+    allowed_prefixes = (
+        "https://",
+        "http://",
+        "/",
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/jpg",
+        "data:image/webp",
+        "data:image/gif",
+    )
+    if not lower.startswith(allowed_prefixes):
+        raise ValueError(
+            "Banner image must be an http(s) URL, relative asset path, or PNG/JPEG/WebP/GIF image."
+        )
+    return cleaned
+
+
 class PublicEventFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -13,6 +37,7 @@ class PublicEventFields(BaseModel):
     description: Optional[str] = Field(default=None, max_length=10000)
     category: Optional[str] = Field(default=None, max_length=80)
     tags: list[str] = Field(default_factory=list, max_length=8)
+    banner_url: Optional[str] = Field(default=None, max_length=1_500_000)
     starts_at: datetime
     ends_at: datetime
     time_zone: str = Field(min_length=1, max_length=64)
@@ -47,6 +72,7 @@ class PublicEventFields(BaseModel):
             if value is not None:
                 setattr(self, field_name, value.strip() or None)
         self.tags = [tag.strip() for tag in self.tags]
+        self.banner_url = _sanitize_banner_url(self.banner_url)
         return self
 
 
@@ -62,6 +88,7 @@ class UpdatePublicEventRequest(BaseModel):
     description: Optional[str] = Field(default=None, max_length=10000)
     category: Optional[str] = Field(default=None, max_length=80)
     tags: Optional[list[str]] = Field(default=None, max_length=8)
+    banner_url: Optional[str] = Field(default=None, max_length=1_500_000)
     starts_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
     time_zone: Optional[str] = Field(default=None, min_length=1, max_length=64)
@@ -103,6 +130,8 @@ class UpdatePublicEventRequest(BaseModel):
                 setattr(self, field_name, value.strip() or None)
         if self.tags is not None:
             self.tags = [tag.strip() for tag in self.tags]
+        if "banner_url" in self.model_fields_set:
+            self.banner_url = _sanitize_banner_url(self.banner_url)
         return self
 
 
@@ -114,6 +143,7 @@ class PublicEventResponse(BaseModel):
     description: Optional[str]
     category: Optional[str]
     tags: list[str]
+    banner_url: Optional[str] = None
     starts_at: datetime
     ends_at: datetime
     time_zone: str

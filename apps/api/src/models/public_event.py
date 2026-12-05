@@ -24,6 +24,7 @@ class PublicEvent(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
     tags: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    banner_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     time_zone: Mapped[str] = mapped_column(String(64), nullable=False)

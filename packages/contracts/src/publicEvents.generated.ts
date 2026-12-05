@@ -6,6 +6,7 @@ export interface CreatePublicEventRequest {
   description?: string | null;
   category?: string | null;
   tags?: string[];
+  banner_url?: string | null;
   starts_at: string;
   ends_at: string;
   time_zone: string;
@@ -25,6 +26,7 @@ export interface UpdatePublicEventRequest {
   description?: string | null;
   category?: string | null;
   tags?: string[] | null;
+  banner_url?: string | null;
   starts_at?: string | null;
   ends_at?: string | null;
   time_zone?: string | null;
@@ -46,6 +48,7 @@ export interface PublicEventResponse {
   description: string | null;
   category: string | null;
   tags: string[];
+  banner_url?: string | null;
   starts_at: string;
   ends_at: string;
   time_zone: string;
@@ -68,6 +71,7 @@ export interface OrganizerEventResponse {
   description: string | null;
   category: string | null;
   tags: string[];
+  banner_url?: string | null;
   starts_at: string;
   ends_at: string;
   time_zone: string;

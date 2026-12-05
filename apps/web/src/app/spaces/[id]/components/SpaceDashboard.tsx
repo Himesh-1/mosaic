@@ -26,6 +26,7 @@ import { Button } from "../../../../components/Button";
 import { ActivityEventCard } from "./activity/ActivityEventCard";
 import { CommunalShareDock } from "./CommunalShareDock";
 import { SpaceStoriesBar } from "../../../../components/instagram/SpaceStoriesBar";
+import { MomentsHighlightsRow } from "../../../../components/instagram/MomentsHighlightsRow";
 import { CheckCircle2 } from "lucide-react";
 
 interface SpaceDashboardProps {
@@ -533,6 +534,16 @@ export function SpaceDashboard({
               caption: `${a.original_name.replace(/\.[^/.]+$/, "")} • Preserved in Vault`,
               createdAt: a.created_at,
             }))}
+        />
+      )}
+
+      {/* Permanent Space Highlights */}
+      {spaceId && (
+        <MomentsHighlightsRow
+          spaceId={spaceId}
+          canManage={!isCompleted}
+          title="Space Highlights"
+          authorFallbackName="Space Highlight"
         />
       )}
 
