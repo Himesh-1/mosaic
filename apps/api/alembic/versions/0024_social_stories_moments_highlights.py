@@ -30,7 +30,7 @@ def upgrade() -> None:
             sa.Column("media_url", sa.Text(), nullable=False),
             sa.Column("mime_type", sa.String(length=80), server_default="image/jpeg", nullable=False),
             sa.Column("caption", sa.String(length=280), nullable=True),
-            sa.Column("is_archived", sa.Boolean(), server_default=sa.text("1"), nullable=False),
+            sa.Column("is_archived", sa.Boolean(), server_default=sa.true(), nullable=False),
             sa.Column("likes_count", sa.Integer(), server_default="0", nullable=False),
             sa.Column("views_count", sa.Integer(), server_default="0", nullable=False),
             sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
