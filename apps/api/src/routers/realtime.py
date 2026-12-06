@@ -421,6 +421,38 @@ async def websocket_realtime_endpoint(
                             if uid != user.id:
                                 await connection_manager.publish_to_user(uid, typing_payload)
 
+            # 4c. Handle Direct Conversation Voice/Video Call Signaling
+            elif msg_type in (
+                "conversation.call.invite",
+                "conversation.call.accept",
+                "conversation.call.reject",
+                "conversation.call.end",
+                "conversation.call.signal",
+            ):
+                conv_id = msg.get("conversation_id")
+                if conv_id:
+                    async with db_module.AsyncSessionLocal() as db:
+                        part_res = await db.execute(
+                            select(ConversationParticipant.user_id).where(
+                                ConversationParticipant.conversation_id == conv_id
+                            )
+                        )
+                        participant_ids = list(part_res.scalars().all())
+                    if user.id in participant_ids:
+                        call_payload = {
+                            "type": msg_type,
+                            "conversation_id": conv_id,
+                            "sender_user_id": user.id,
+                            "sender_name": user.display_name,
+                            "sender_avatar_asset_id": user.avatar_asset_id,
+                            "call_type": msg.get("call_type", "audio"),
+                            "signal": msg.get("signal"),
+                        }
+                        target_user_id = msg.get("target_user_id")
+                        for uid in participant_ids:
+                            if uid != user.id and (not target_user_id or uid == target_user_id):
+                                await connection_manager.publish_to_user(uid, call_payload)
+
             # 5. Handle Live Stage Reactions (Ephemeral crowd energy, no DB persistence)
             elif msg_type == "stage.reaction":
                 space_id = msg.get("space_id")

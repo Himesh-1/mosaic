@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "../styles/globals.css";
 import { Providers } from "./providers";
 import { PwaRegister } from "../components/PwaRegister";
+import { GlobalCallManager } from "../components/GlobalCallManager";
 
 export const metadata: Metadata = {
   title: "Mosaic — Temporary Digital Spaces for Real-World Groups",
@@ -41,6 +42,7 @@ export default function RootLayout({
       <body suppressHydrationWarning>
         <Providers>
           <PwaRegister />
+          <GlobalCallManager />
           {children}
         </Providers>
       </body>

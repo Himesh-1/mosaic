@@ -142,7 +142,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAuth }) => {
               <button
                 type="button"
                 className={`header-icon-btn ${isNotificationOpen ? "is-active" : ""}`}
-                onClick={() => setIsNotificationOpen(!isNotificationOpen)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={() => setIsNotificationOpen((prev) => !prev)}
                 aria-label="Open notifications"
                 title="Notifications"
               >

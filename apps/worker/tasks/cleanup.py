@@ -81,7 +81,22 @@ async def cleanup_expired_spaces() -> int:
             count = len(expired_spaces)
             if count > 0:
                 logger.info(f"Marked {count} spaces as expired.")
-            return count
+
+            # Auto-delete spaces 30 days after ends_at (for events) or 30 days after created_at (default)
+            delete_cutoff = now - timedelta(days=30)
+            delete_stmt = select(Space).where(
+                ((Space.ends_at.is_not(None)) & (Space.ends_at <= delete_cutoff))
+                | ((Space.ends_at.is_(None)) & (Space.created_at <= delete_cutoff))
+            )
+            del_res = await session.execute(delete_stmt)
+            spaces_to_delete = del_res.scalars().all()
+            for sp in spaces_to_delete:
+                await session.delete(sp)
+            if spaces_to_delete:
+                await session.commit()
+                logger.info(f"Auto-deleted {len(spaces_to_delete)} spaces past 30-day retention.")
+
+            return count + len(spaces_to_delete)
     except Exception as exc:
         logger.error(f"Failed to transition expired spaces: {exc}")
         return 0

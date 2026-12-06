@@ -25,8 +25,11 @@ import {
   Link2,
   MessageSquare,
   Mic,
+  MicOff,
   MoreVertical,
   PanelRightClose,
+  Phone,
+  PhoneOff,
   Pin,
   Plus,
   Search,
@@ -34,6 +37,8 @@ import {
   Star,
   Upload,
   Users,
+  Video,
+  VideoOff,
   X,
 } from "lucide-react";
 import {
@@ -70,7 +75,7 @@ import {
 } from "../../components/chat/types";
 import type { VoiceRecordingResult } from "../../hooks/useVoiceRecorder";
 
-type NavSection = "chats" | "status" | "spaces" | "starred";
+type NavSection = "chats" | "calls" | "status" | "spaces" | "starred";
 type InboxFilter = "all" | "unread" | "direct" | "groups" | "archived";
 type InfoDrawerTab = "media" | "links" | "members";
 
@@ -202,6 +207,233 @@ function MessagesPageContent() {
   const wsRef = useRef<WebSocket | null>(null);
   const activeConvIdRef = useRef<string | null>(activeConvId);
   const attachFileRef = useRef<HTMLInputElement>(null);
+
+  // WhatsApp-style Voice & Video Call state
+  const [callStatus, setCallStatus] = useState<"idle" | "outgoing" | "incoming" | "connected">("idle");
+  const [callType, setCallType] = useState<"audio" | "video">("audio");
+  const [callConvId, setCallConvId] = useState<string | null>(null);
+  const [callPeerName, setCallPeerName] = useState<string>("");
+  const [callMuted, setCallMuted] = useState(false);
+  const [callCameraOff, setCallCameraOff] = useState(false);
+  const [callDuration, setCallDuration] = useState(0);
+
+  const callStatusRef = useRef(callStatus);
+  const callConvIdRef = useRef(callConvId);
+  const callTypeRef = useRef(callType);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    callStatusRef.current = callStatus;
+  }, [callStatus]);
+
+  useEffect(() => {
+    callConvIdRef.current = callConvId;
+  }, [callConvId]);
+
+  useEffect(() => {
+    callTypeRef.current = callType;
+  }, [callType]);
+
+  useEffect(() => {
+    if (callStatus !== "connected") {
+      setCallDuration(0);
+      return;
+    }
+    const timer = setInterval(() => setCallDuration((d) => d + 1), 1000);
+    return () => clearInterval(timer);
+  }, [callStatus]);
+
+  const sendCallWs = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  const cleanupCall = useCallback(() => {
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    remoteStreamRef.current = null;
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.pause();
+      remoteAudioRef.current.srcObject = null;
+    }
+    setCallStatus("idle");
+    setCallConvId(null);
+    setCallPeerName("");
+    setCallMuted(false);
+    setCallCameraOff(false);
+    setCallDuration(0);
+  }, []);
+
+  const createCallPeerConnection = useCallback(
+    (convId: string, type: "audio" | "video") => {
+      if (pcRef.current) {
+        pcRef.current.close();
+      }
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" },
+        ],
+      });
+      pcRef.current = pc;
+
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((track) => {
+          pc.addTrack(track, localStreamRef.current!);
+        });
+      }
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          sendCallWs({
+            type: "conversation.call.signal",
+            conversation_id: convId,
+            call_type: type,
+            signal: { type: "candidate", candidate: event.candidate },
+          });
+        }
+      };
+
+      pc.ontrack = (event) => {
+        const [stream] = event.streams;
+        if (!stream) return;
+        remoteStreamRef.current = stream;
+        if (remoteVideoRef.current) {
+          remoteVideoRef.current.srcObject = stream;
+          remoteVideoRef.current.play().catch(() => {});
+        }
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = stream;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          setCallStatus("connected");
+        } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+          cleanupCall();
+        }
+      };
+
+      return pc;
+    },
+    [cleanupCall, sendCallWs]
+  );
+
+  const startCall = async (type: "audio" | "video", targetConv?: ConversationResponse) => {
+    const conv = targetConv ?? activeConv;
+    const convId = conv?.id ?? activeConvId;
+    if (!convId || !conv) return;
+    if (callStatus !== "idle") return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: type === "video",
+      });
+      localStreamRef.current = stream;
+      if (localVideoRef.current && type === "video") {
+        localVideoRef.current.srcObject = stream;
+      }
+      const peerName =
+        conv.title ||
+        conv.participants.find((p) => p.id !== currentUser?.id)?.display_name ||
+        "Chat";
+      setCallType(type);
+      setCallConvId(convId);
+      setCallPeerName(peerName);
+      setCallStatus("outgoing");
+      sendCallWs({
+        type: "conversation.call.invite",
+        conversation_id: convId,
+        call_type: type,
+      });
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not access microphone/camera.");
+      cleanupCall();
+    }
+  };
+
+  const acceptCall = async () => {
+    if (!callConvId) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === "video",
+      });
+      localStreamRef.current = stream;
+      if (localVideoRef.current && callType === "video") {
+        localVideoRef.current.srcObject = stream;
+      }
+      createCallPeerConnection(callConvId, callType);
+      setCallStatus("connected");
+      sendCallWs({
+        type: "conversation.call.accept",
+        conversation_id: callConvId,
+        call_type: callType,
+      });
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not access microphone/camera.");
+      sendCallWs({
+        type: "conversation.call.reject",
+        conversation_id: callConvId,
+      });
+      cleanupCall();
+    }
+  };
+
+  const rejectCall = () => {
+    if (callConvId) {
+      sendCallWs({
+        type: "conversation.call.reject",
+        conversation_id: callConvId,
+      });
+    }
+    cleanupCall();
+  };
+
+  const endCall = () => {
+    if (callConvId) {
+      sendCallWs({
+        type: "conversation.call.end",
+        conversation_id: callConvId,
+      });
+    }
+    cleanupCall();
+  };
+
+  const toggleCallMute = () => {
+    if (!localStreamRef.current) return;
+    const nextMuted = !callMuted;
+    localStreamRef.current.getAudioTracks().forEach((t) => {
+      t.enabled = !nextMuted;
+    });
+    setCallMuted(nextMuted);
+  };
+
+  const toggleCallCamera = () => {
+    if (!localStreamRef.current) return;
+    const nextOff = !callCameraOff;
+    localStreamRef.current.getVideoTracks().forEach((t) => {
+      t.enabled = !nextOff;
+    });
+    setCallCameraOff(nextOff);
+  };
 
   useEffect(() => {
     activeConvIdRef.current = activeConvId;
@@ -591,6 +823,71 @@ function MessagesPageContent() {
                 delete nextConvMap[user_id];
                 return { ...prev, [conversation_id]: nextConvMap };
               });
+            }
+          } else if (payload.type === "conversation.call.invite") {
+            if (payload.sender_user_id === currentUser.id) return;
+            if (callStatusRef.current !== "idle") {
+              sendCallWs({
+                type: "conversation.call.reject",
+                conversation_id: payload.conversation_id,
+              });
+              return;
+            }
+            setCallType(payload.call_type === "video" ? "video" : "audio");
+            setCallConvId(payload.conversation_id);
+            setCallPeerName(payload.sender_name || "Someone");
+            setCallStatus("incoming");
+          } else if (payload.type === "conversation.call.accept") {
+            if (payload.sender_user_id === currentUser.id) return;
+            if (callStatusRef.current === "outgoing" && callConvIdRef.current === payload.conversation_id) {
+              const pc = createCallPeerConnection(payload.conversation_id, callTypeRef.current);
+              setCallStatus("connected");
+              pc.createOffer()
+                .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+                .then((offer) => {
+                  sendCallWs({
+                    type: "conversation.call.signal",
+                    conversation_id: payload.conversation_id,
+                    call_type: callTypeRef.current,
+                    signal: { type: "offer", sdp: offer },
+                  });
+                })
+                .catch(() => cleanupCall());
+            }
+          } else if (payload.type === "conversation.call.reject") {
+            if (payload.sender_user_id === currentUser.id) return;
+            if (callConvIdRef.current === payload.conversation_id) {
+              toast.info(`${payload.sender_name || "User"} declined the call.`);
+              cleanupCall();
+            }
+          } else if (payload.type === "conversation.call.end") {
+            if (payload.sender_user_id === currentUser.id) return;
+            if (callConvIdRef.current === payload.conversation_id) {
+              toast.info("Call ended.");
+              cleanupCall();
+            }
+          } else if (payload.type === "conversation.call.signal") {
+            if (payload.sender_user_id === currentUser.id) return;
+            if (callConvIdRef.current !== payload.conversation_id || !payload.signal) return;
+            const sig = payload.signal;
+            if (sig.type === "offer" && sig.sdp) {
+              const pc = pcRef.current || createCallPeerConnection(payload.conversation_id, callTypeRef.current);
+              pc.setRemoteDescription(new RTCSessionDescription(sig.sdp))
+                .then(() => pc.createAnswer())
+                .then((answer) => pc.setLocalDescription(answer).then(() => answer))
+                .then((answer) => {
+                  sendCallWs({
+                    type: "conversation.call.signal",
+                    conversation_id: payload.conversation_id,
+                    call_type: callTypeRef.current,
+                    signal: { type: "answer", sdp: answer },
+                  });
+                })
+                .catch(() => cleanupCall());
+            } else if (sig.type === "answer" && sig.sdp && pcRef.current) {
+              pcRef.current.setRemoteDescription(new RTCSessionDescription(sig.sdp)).catch(() => {});
+            } else if (sig.type === "candidate" && sig.candidate && pcRef.current) {
+              pcRef.current.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
             }
           } else if (payload.type === "conversation.snap_opened") {
             const {
@@ -1256,6 +1553,17 @@ function MessagesPageContent() {
 
           <button
             type="button"
+            onClick={() => setNavSection("calls")}
+            className={`wa-rail-btn ${navSection === "calls" ? "is-active" : ""}`}
+            aria-label="Calls"
+            title="Calls"
+          >
+            <Phone size={19} aria-hidden="true" />
+            <span className="wa-rail-label">Calls</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setNavSection("status")}
             className={`wa-rail-btn ${navSection === "status" ? "is-active" : ""}`}
             aria-label="Status Stories"
@@ -1297,6 +1605,8 @@ function MessagesPageContent() {
             <h2 className="msg-sidebar-title">
               {navSection === "chats"
                 ? "Messages"
+                : navSection === "calls"
+                ? "Calls"
                 : navSection === "status"
                 ? "Status & Notes"
                 : navSection === "spaces"
@@ -1317,6 +1627,83 @@ function MessagesPageContent() {
               </Link>
             ) : null}
           </div>
+
+          {navSection === "calls" && (
+            <div className="msg-sidebar-list" style={{ padding: "8px 12px" }}>
+              {conversations.length === 0 ? (
+                <div style={{ padding: "24px 12px", textAlign: "center", color: "var(--mosaic-color-text-muted)", fontSize: "0.875rem" }}>
+                  No conversations yet. Start a chat to place voice or video calls.
+                </div>
+              ) : (
+                conversations.map((conv) => {
+                  const details = getConvDetails(conv);
+                  return (
+                    <div
+                      key={conv.id}
+                      className="msg-conv-item"
+                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", cursor: "default" }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setActiveConvId(conv.id)}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "10px",
+                          background: "transparent",
+                          border: "none",
+                          padding: 0,
+                          color: "inherit",
+                          textAlign: "left",
+                          flex: 1,
+                          minWidth: 0,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Avatar name={details.title} size="sm" />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: "0.88rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {details.title}
+                          </div>
+                          <div style={{ fontSize: "0.75rem", color: "var(--mosaic-color-text-muted)" }}>
+                            {details.isGroup ? "Group call" : "Direct call"}
+                          </div>
+                        </div>
+                      </button>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveConvId(conv.id);
+                            void startCall("audio", conv);
+                          }}
+                          className="wa-sticky-search-btn"
+                          title={`Voice call ${details.title}`}
+                          aria-label={`Voice call ${details.title}`}
+                          disabled={callStatus !== "idle"}
+                        >
+                          <Phone size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveConvId(conv.id);
+                            void startCall("video", conv);
+                          }}
+                          className="wa-sticky-search-btn"
+                          title={`Video call ${details.title}`}
+                          aria-label={`Video call ${details.title}`}
+                          disabled={callStatus !== "idle"}
+                        >
+                          <Video size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
 
           {navSection === "chats" && (
             <>
@@ -1840,6 +2227,26 @@ function MessagesPageContent() {
                     </div>
 
                     <div className="msg-chat-header-actions">
+                      <button
+                        type="button"
+                        onClick={() => void startCall("audio")}
+                        className="wa-sticky-search-btn"
+                        title="Voice call"
+                        aria-label="Start voice call"
+                        disabled={callStatus !== "idle"}
+                      >
+                        <Phone size={17} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startCall("video")}
+                        className="wa-sticky-search-btn"
+                        title="Video call"
+                        aria-label="Start video call"
+                        disabled={callStatus !== "idle"}
+                      >
+                        <Video size={17} />
+                      </button>
                       {messages.length > 0 && (
                         <>
                           <button
@@ -2165,6 +2572,199 @@ function MessagesPageContent() {
             </div>
           )}
         </section>
+
+        {/* WhatsApp-style Voice & Video Call Overlay */}
+        <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: "none" }} />
+        {callStatus !== "idle" && (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 1200,
+              background: "rgba(10, 12, 18, 0.92)",
+              backdropFilter: "blur(12px)",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "24px",
+              color: "#fff",
+            }}
+          >
+            {callType === "video" && callStatus !== "incoming" ? (
+              <div
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  maxWidth: "720px",
+                  aspectRatio: "16 / 9",
+                  borderRadius: "16px",
+                  overflow: "hidden",
+                  background: "#111827",
+                  marginBottom: "24px",
+                }}
+              >
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  style={{
+                    position: "absolute",
+                    right: "12px",
+                    bottom: "12px",
+                    width: "140px",
+                    height: "100px",
+                    borderRadius: "10px",
+                    objectFit: "cover",
+                    border: "2px solid rgba(255,255,255,0.3)",
+                    background: "#1f2937",
+                  }}
+                />
+              </div>
+            ) : (
+              <div style={{ textAlign: "center", marginBottom: "28px" }}>
+                <div
+                  style={{
+                    width: "84px",
+                    height: "84px",
+                    borderRadius: "50%",
+                    background: "var(--mosaic-color-brand-primary, #6366f1)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "2rem",
+                    fontWeight: 700,
+                    margin: "0 auto 14px",
+                  }}
+                >
+                  {callPeerName.charAt(0).toUpperCase() || "?"}
+                </div>
+                <h2 style={{ margin: "0 0 6px", fontSize: "1.35rem" }}>{callPeerName}</h2>
+                <p style={{ margin: 0, color: "rgba(255,255,255,0.72)", fontSize: "0.95rem" }}>
+                  {callStatus === "incoming"
+                    ? `Incoming ${callType} call...`
+                    : callStatus === "outgoing"
+                      ? `Calling (${callType})...`
+                      : `${Math.floor(callDuration / 60)}:${String(callDuration % 60).padStart(2, "0")}`}
+                </p>
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: "16px", alignItems: "center" }}>
+              {callStatus === "incoming" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void acceptCall()}
+                    style={{
+                      width: "56px",
+                      height: "56px",
+                      borderRadius: "50%",
+                      border: "none",
+                      background: "#16a34a",
+                      color: "#fff",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                    }}
+                    aria-label="Accept call"
+                  >
+                    {callType === "video" ? <Video size={24} /> : <Phone size={24} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={rejectCall}
+                    style={{
+                      width: "56px",
+                      height: "56px",
+                      borderRadius: "50%",
+                      border: "none",
+                      background: "#dc2626",
+                      color: "#fff",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                    }}
+                    aria-label="Decline call"
+                  >
+                    <PhoneOff size={24} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleCallMute}
+                    style={{
+                      width: "50px",
+                      height: "50px",
+                      borderRadius: "50%",
+                      border: "1px solid rgba(255,255,255,0.2)",
+                      background: callMuted ? "#ef4444" : "rgba(255,255,255,0.14)",
+                      color: "#fff",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                    }}
+                    aria-label={callMuted ? "Unmute microphone" : "Mute microphone"}
+                  >
+                    {callMuted ? <MicOff size={22} /> : <Mic size={22} />}
+                  </button>
+                  {callType === "video" && (
+                    <button
+                      type="button"
+                      onClick={toggleCallCamera}
+                      style={{
+                        width: "50px",
+                        height: "50px",
+                        borderRadius: "50%",
+                        border: "1px solid rgba(255,255,255,0.2)",
+                        background: callCameraOff ? "#ef4444" : "rgba(255,255,255,0.14)",
+                        color: "#fff",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                      }}
+                      aria-label={callCameraOff ? "Turn camera on" : "Turn camera off"}
+                    >
+                      {callCameraOff ? <VideoOff size={22} /> : <Video size={22} />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={endCall}
+                    style={{
+                      width: "56px",
+                      height: "56px",
+                      borderRadius: "50%",
+                      border: "none",
+                      background: "#dc2626",
+                      color: "#fff",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                    }}
+                    aria-label="End call"
+                  >
+                    <PhoneOff size={24} />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* 4. WHATSAPP-STYLE RIGHT CHAT INFO DRAWER */}
         {activeConvId && activeConv && isInfoDrawerOpen && (
